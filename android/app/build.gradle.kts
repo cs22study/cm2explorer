@@ -12,8 +12,8 @@ android {
         applicationId = "com.cs22study.cm2explorer"
         minSdk = 21
         targetSdk = 35
-        versionCode = 4
-        versionName = "0.2.2"
+        versionCode = 5
+        versionName = "0.2.3"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
@@ -22,7 +22,8 @@ android {
         val variant = this
         outputs.all {
             val output = this as com.android.build.gradle.internal.api.BaseVariantOutputImpl
-            output.outputFileName = "cm2explorer-v${variant.versionName}-${variant.buildType.name}.apk"
+            val suffix = if (variant.buildType.name == "debug") "" else "-${variant.buildType.name}"
+            output.outputFileName = "cm2explorer-v${variant.versionName}${suffix}.apk"
         }
     }
 

@@ -4,39 +4,39 @@
     android:height="108dp"
     android:viewportWidth="108"
     android:viewportHeight="108">
-    <!-- Folder back (deep amber) -->
+    <!-- Compact folder back centered inside 66dp circle safe-zone -->
     <path
         android:fillColor="#FFFF8F00"
-        android:pathData="M22,35 C22,29 26,25 32,25 L45,25 L51,31 L78,31 C84,31 88,35 88,41 L88,75 C88,81 84,85 78,85 L32,85 C26,85 22,81 22,75 Z" />
-    <!-- Folder front (vibrant gold) -->
+        android:pathData="M26,37 C26,31 30,31 32,31 L44,31 L49,36 L72,36 C76,36 78,38 78,42 L78,68 C78,72 76,74 72,74 L32,74 C28,74 26,72 26,68 Z" />
+    <!-- Compact folder front -->
     <path
         android:fillColor="#FFFFCA28"
-        android:pathData="M28,40 H80 A6,6 0 0 1 86,46 V77 A6,6 0 0 1 80,83 H28 A6,6 0 0 1 22,77 V46 A6,6 0 0 1 28,40 Z" />
+        android:pathData="M31,41 H73 A5,5 0 0 1 78,46 V69 A5,5 0 0 1 73,74 H31 A5,5 0 0 1 26,69 V46 A5,5 0 0 1 31,41 Z" />
     <!-- Subtle folder label accents -->
     <path
-        android:fillColor="#66E65100"
-        android:pathData="M29,50 H53 A2,2 0 0 1 55,52 A2,2 0 0 1 53,54 H29 A2,2 0 0 1 27,52 A2,2 0 0 1 29,50 Z" />
+        android:fillColor="#77E65100"
+        android:pathData="M33.5,50 H50.5 A1.5,1.5 0 0 1 52,51.5 A1.5,1.5 0 0 1 50.5,53 H33.5 A1.5,1.5 0 0 1 32,51.5 A1.5,1.5 0 0 1 33.5,50 Z" />
     <path
-        android:fillColor="#66E65100"
-        android:pathData="M29,58 H45 A2,2 0 0 1 47,60 A2,2 0 0 1 45,62 H29 A2,2 0 0 1 27,60 A2,2 0 0 1 29,58 Z" />
-    <!-- Emerald-Teal Quick Copy-Swap Badge -->
+        android:fillColor="#77E65100"
+        android:pathData="M33.5,56 H44.5 A1.5,1.5 0 0 1 46,57.5 A1.5,1.5 0 0 1 44.5,59 H33.5 A1.5,1.5 0 0 1 32,57.5 A1.5,1.5 0 0 1 33.5,56 Z" />
+    <!-- Emerald-Teal Quick Copy-Swap Badge inside circle safe-zone -->
     <path
         android:fillColor="#FF00897B"
         android:strokeColor="#FFFFFFFF"
-        android:strokeWidth="2.5"
-        android:pathData="M75,54 A17,17 0 1,1 74.99,54 Z" />
+        android:strokeWidth="2.2"
+        android:pathData="M69,52.5 A13.5,13.5 0 1,1 68.99,52.5 Z" />
     <!-- Top right-pointing arrow -->
     <path
         android:strokeColor="#FFFFFFFF"
-        android:strokeWidth="2.8"
+        android:strokeWidth="2.3"
         android:strokeLineCap="round"
         android:strokeLineJoin="round"
-        android:pathData="M65,66 H83 M77,61 L84,66 L77,71" />
+        android:pathData="M61.5,62.5 H75.5 M71.5,59 L76.5,62.5 L71.5,66" />
     <!-- Bottom left-pointing arrow -->
     <path
         android:strokeColor="#FFFFFFFF"
-        android:strokeWidth="2.8"
+        android:strokeWidth="2.3"
         android:strokeLineCap="round"
         android:strokeLineJoin="round"
-        android:pathData="M84,76 H66 M72,71 L65,76 L72,81" />
+        android:pathData="M76.5,69.8 H62.5 M66.5,66.3 L61.5,69.8 L66.5,73.3" />
 </vector>
