@@ -1,0 +1,48 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools">
+
+    <!-- Zero Ads / Offline-First Core: INTERNET is used ONLY for read-only HTTPS GET check on GitHub Releases -->
+    <uses-permission android:name="android.permission.INTERNET" />
+
+    <!-- Legacy external storage for Android 5.0 - 10 (Samsung Tab S1, OPPO R11s Plus) -->
+    <uses-permission
+        android:name="android.permission.READ_EXTERNAL_STORAGE"
+        android:maxSdkVersion="32" />
+    <uses-permission
+        android:name="android.permission.WRITE_EXTERNAL_STORAGE"
+        android:maxSdkVersion="29" />
+
+    <!-- All Files Access for Android 11+ (Xiaomi Pad Note, modern Samsung phones) -->
+    <uses-permission
+        android:name="android.permission.MANAGE_EXTERNAL_STORAGE"
+        tools:ignore="ScopedStorage" />
+
+    <!-- Optional query to detect Tower of Saviors (Play & APK editions) and Shizuku -->
+    <queries>
+        <package android:name="com.madhead.tos.zh.ex" />
+        <package android:name="com.medhead.tos.zh.ex" />
+        <package android:name="com.madhead.tos.zh" />
+        <package android:name="com.madhead.tos.en" />
+        <package android:name="moe.shizuku.privileged.api" />
+    </queries>
+
+    <application
+        android:allowBackup="false"
+        android:icon="@mipmap/ic_launcher"
+        android:label="cm2explorer"
+        android:requestLegacyExternalStorage="true"
+        android:roundIcon="@mipmap/ic_launcher_round"
+        android:supportsRtl="true"
+        android:theme="@android:style/Theme.Material.Light.NoActionBar">
+        <activity
+            android:name=".MainActivity"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+    </application>
+
+</manifest>

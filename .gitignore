@@ -1,0 +1,22 @@
+# Gradle / Android
+.gradle/
+**/build/
+android/local.properties
+*.apk
+*.aab
+*.ap_
+*.dex
+*.class
+captures/
+.cxx/
+
+# IDE
+.idea/
+*.iml
+.vscode/
+.DS_Store
+Thumbs.db
+
+# Local private reference screenshots & prompt notes (keep off public GitHub)
+參考圖區/
+前言_*.txt

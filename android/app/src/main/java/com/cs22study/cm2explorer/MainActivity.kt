@@ -1,0 +1,936 @@
+package com.cs22study.cm2explorer
+
+import android.content.Intent
+import android.net.Uri
+import android.os.Build
+import android.os.Bundle
+import android.os.Environment
+import android.os.Handler
+import android.os.Looper
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.compose.setContent
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Bolt
+import androidx.compose.material.icons.filled.Folder
+import androidx.compose.material.icons.filled.History
+import androidx.compose.material.icons.filled.Info
+import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.NavigationBar
+import androidx.compose.material3.NavigationBarItem
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.TopAppBarDefaults
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import com.cs22study.cm2explorer.core.explorer.ClipboardMode
+import com.cs22study.cm2explorer.core.explorer.ClipboardPayload
+import com.cs22study.cm2explorer.core.explorer.FileOperationsUseCase
+import com.cs22study.cm2explorer.core.explorer.SortField
+import com.cs22study.cm2explorer.core.gesture.BuiltInGesture
+import com.cs22study.cm2explorer.core.gesture.GestureMatchResult
+import com.cs22study.cm2explorer.core.gesture.GestureRecognizer
+import com.cs22study.cm2explorer.core.logger.LocalHistoryLogger
+import com.cs22study.cm2explorer.core.logger.LogAction
+import com.cs22study.cm2explorer.core.logger.LogStatus
+import com.cs22study.cm2explorer.core.logger.SwitchLogEntry
+import com.cs22study.cm2explorer.core.security.PathSanitizer
+import com.cs22study.cm2explorer.core.snapshot.SnapshotManager
+import com.cs22study.cm2explorer.core.snapshot.SnapshotRecord
+import com.cs22study.cm2explorer.core.snapshot.TrashRecord
+import com.cs22study.cm2explorer.core.storage.FileEntry
+import com.cs22study.cm2explorer.core.switcher.AccountFolderStatus
+import com.cs22study.cm2explorer.core.switcher.OneTapSwitchUseCase
+import com.cs22study.cm2explorer.core.switcher.TargetFilesSummary
+import com.cs22study.cm2explorer.core.update.VersionComparator
+import com.cs22study.cm2explorer.data.AppPreferencesRepository
+import com.cs22study.cm2explorer.data.AppUpdateChecker
+import com.cs22study.cm2explorer.data.CrashGuard
+import com.cs22study.cm2explorer.data.HybridStoragePort
+import com.cs22study.cm2explorer.data.PermissionHelper
+import com.cs22study.cm2explorer.data.UpdateCheckResult
+import com.cs22study.cm2explorer.ui.AboutAndUpdateDialog
+import com.cs22study.cm2explorer.ui.Cm2Colors
+import com.cs22study.cm2explorer.ui.Cm2Theme
+import com.cs22study.cm2explorer.ui.ExplorerTab
+import com.cs22study.cm2explorer.ui.FileExplorerScreen
+import com.cs22study.cm2explorer.ui.FolderPickerDialog
+import com.cs22study.cm2explorer.ui.GesturePadOverlay
+import com.cs22study.cm2explorer.ui.LogsAndBackupScreen
+import com.cs22study.cm2explorer.ui.QuickSwitchScreen
+import com.cs22study.cm2explorer.ui.SettingsScreen
+import kotlinx.coroutines.launch
+import java.io.File
+import java.util.concurrent.Executors
+
+class MainActivity : ComponentActivity() {
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        CrashGuard.install(this)
+        setContent {
+            Cm2Theme {
+                Cm2ExplorerApp()
+            }
+        }
+    }
+}
+
+private enum class PickerPurpose {
+    NONE,
+    SOURCE_PARENT,
+    TARGET_FILES,
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun Cm2ExplorerApp() {
+    val context = LocalContext.current
+    val clipboardManager = LocalClipboardManager.current
+    val scope = rememberCoroutineScope()
+    val snackbarHostState = remember { SnackbarHostState() }
+    val ioExecutor = remember { Executors.newSingleThreadExecutor() }
+    val mainHandler = remember { Handler(Looper.getMainLooper()) }
+    var lastCrashReport by remember { mutableStateOf(CrashGuard.consumeLastCrashReport(context)) }
+
+    val prefsRepo = remember { AppPreferencesRepository(context) }
+    val storage = remember { HybridStoragePort(context) }
+    val snapshotManager = remember { SnapshotManager(storage) }
+
+    var settings by remember { mutableStateOf(prefsRepo.loadSettings()) }
+    var customGestures by remember { mutableStateOf(prefsRepo.loadCustomGestures()) }
+    var diagnostics by remember { mutableStateOf(PermissionHelper.collectDiagnostics(context)) }
+    var storageStats by remember { mutableStateOf(PermissionHelper.getInternalStorageStats()) }
+
+    val snapshotRoot = remember(settings.dataRootDir) { File(settings.dataRootDir, "snapshots").absolutePath }
+    val trashRoot = remember(settings.dataRootDir) { File(settings.dataRootDir, ".cm2_trash").absolutePath }
+    val logDir = remember(settings.dataRootDir) { File(settings.dataRootDir, "logs").absolutePath }
+
+    val logger = remember(logDir) { LocalHistoryLogger(storage, logDir) }
+    val switchUseCase = remember(logger) { OneTapSwitchUseCase(storage, snapshotManager, logger) }
+    val fileOps = remember(logger) { FileOperationsUseCase(storage, snapshotManager, logger) }
+    val gestureRecognizer = remember(customGestures) {
+        GestureRecognizer(customTemplates = customGestures.map { it.template })
+    }
+
+    var currentMainTab by remember { mutableIntStateOf(0) }
+    var accounts by remember { mutableStateOf<List<AccountFolderStatus>>(emptyList()) }
+    var targetSummary by remember { mutableStateOf(TargetFilesSummary(false, emptyList(), 0L, 0L)) }
+    var activeAccountName by remember { mutableStateOf<String?>(null) }
+    var logs by remember { mutableStateOf<List<SwitchLogEntry>>(emptyList()) }
+    var snapshots by remember { mutableStateOf<List<SnapshotRecord>>(emptyList()) }
+    var trashEntries by remember { mutableStateOf<List<TrashRecord>>(emptyList()) }
+    var markdownText by remember { mutableStateOf("") }
+    var showAboutDialog by remember { mutableStateOf(false) }
+    var isCheckingUpdate by remember { mutableStateOf(false) }
+    var latestUpdateResult by remember { mutableStateOf<UpdateCheckResult?>(null) }
+
+    // Classic File Explorer State
+    var explorerTabs by remember(settings.sourceParentDir, settings.targetFilesDir) {
+        val list = mutableListOf(
+            ExplorerTab(
+                id = "tab1",
+                title = "母資料夾",
+                path = settings.sourceParentDir,
+            ),
+        )
+        if (settings.targetFilesDir.isNotBlank()) {
+            list.add(
+                ExplorerTab(
+                    id = "tab2",
+                    title = "目標files",
+                    path = settings.targetFilesDir,
+                ),
+            )
+        }
+        mutableStateOf<List<ExplorerTab>>(list)
+    }
+    var activeExplorerTabIndex by remember { mutableIntStateOf(0) }
+    var explorerEntries by remember { mutableStateOf<List<FileEntry>>(emptyList()) }
+    var selectedPaths by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var clipboard by remember { mutableStateOf<ClipboardPayload?>(null) }
+    var sortField by remember { mutableStateOf(SortField.NAME) }
+    var sortAscending by remember { mutableStateOf(true) }
+    var isGridView by remember { mutableStateOf(true) }
+    var showGesturePad by remember { mutableStateOf(false) }
+    var showPastePromptBanner by remember { mutableStateOf(false) }
+    var pickerPurpose by remember { mutableStateOf(PickerPurpose.NONE) }
+
+    fun showToast(message: String) {
+        scope.launch { snackbarHostState.showSnackbar(message) }
+    }
+
+    fun reloadAllData() {
+        val curSettings = settings
+        val curTabPath = explorerTabs.getOrNull(activeExplorerTabIndex)?.path ?: curSettings.sourceParentDir
+        ioExecutor.execute {
+            val scanned = runCatching {
+                switchUseCase.scanAccountFolders(curSettings.sourceParentDir, curSettings.requiredFiles)
+            }.getOrDefault(emptyList())
+            val tSummary = runCatching {
+                switchUseCase.inspectTargetFiles(curSettings.targetFilesDir, curSettings.requiredFiles)
+            }.getOrDefault(TargetFilesSummary(false, curSettings.requiredFiles, 0L, 0L))
+            val lastActive = runCatching { logger.findLastActiveAccount() }.getOrNull()
+            val recentLogs = runCatching { logger.readRecentLogs(100) }.getOrDefault(emptyList())
+            val snaps = runCatching { snapshotManager.listSnapshots(snapshotRoot) }.getOrDefault(emptyList())
+            val trash = runCatching { snapshotManager.listTrashEntries(trashRoot) }.getOrDefault(emptyList())
+            val md = runCatching {
+                if (storage.isRegularFile(logger.markdownFilePath)) storage.readText(logger.markdownFilePath) else ""
+            }.getOrDefault("")
+            val entries = runCatching {
+                if (curTabPath.isNotBlank()) fileOps.listAndSort(curTabPath, sortField, sortAscending) else emptyList()
+            }.getOrDefault(emptyList())
+            val diag = PermissionHelper.collectDiagnostics(context)
+            val stats = PermissionHelper.getInternalStorageStats()
+
+            mainHandler.post {
+                accounts = scanned
+                targetSummary = tSummary
+                activeAccountName = lastActive
+                logs = recentLogs
+                snapshots = snaps
+                trashEntries = trash
+                markdownText = md
+                explorerEntries = entries
+                diagnostics = diag
+                storageStats = stats
+            }
+        }
+    }
+
+    LaunchedEffect(
+        settings.sourceParentDir,
+        settings.targetFilesDir,
+        activeExplorerTabIndex,
+        explorerTabs,
+        sortField,
+        sortAscending,
+    ) {
+        reloadAllData()
+    }
+
+    fun runUpdateCheck(manual: Boolean) {
+        if (isCheckingUpdate) return
+        isCheckingUpdate = true
+        ioExecutor.execute {
+            val res = AppUpdateChecker.checkLatestRelease(BuildConfig.VERSION_NAME)
+            val summary = when (res) {
+                is UpdateCheckResult.UpdateAvailable -> "發現新版 ${res.latestVersion}"
+                is UpdateCheckResult.UpToDate -> "已是最新 (${res.currentVersion})"
+                is UpdateCheckResult.NoReleaseYet -> "GitHub 尚無正式 Release"
+                is UpdateCheckResult.Error -> "檢查失敗：${res.reason}"
+            }
+            prefsRepo.saveLastUpdateSummary(summary)
+            mainHandler.post {
+                isCheckingUpdate = false
+                latestUpdateResult = res
+                settings = prefsRepo.loadSettings()
+                if (res is UpdateCheckResult.UpdateAvailable) {
+                    showAboutDialog = true
+                } else if (manual) {
+                    showToast(summary)
+                }
+            }
+        }
+    }
+
+    LaunchedEffect(Unit) {
+        if (settings.autoCheckUpdateOnLaunch) {
+            runUpdateCheck(manual = false)
+        }
+    }
+
+    // Permission & SAF Launchers
+    val legacyPermLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestMultiplePermissions(),
+    ) {
+        diagnostics = PermissionHelper.collectDiagnostics(context)
+        if (diagnostics.hasStorageAccess) {
+            showToast("儲存權限已授予")
+            reloadAllData()
+        } else {
+            showToast("未取得儲存權限，部分資料夾將無法讀取")
+        }
+    }
+
+    val allFilesLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.StartActivityForResult(),
+    ) {
+        diagnostics = PermissionHelper.collectDiagnostics(context)
+        reloadAllData()
+    }
+
+    val safTreeLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.StartActivityForResult(),
+    ) { result ->
+        val uri: Uri? = result.data?.data
+        if (uri != null) {
+            val takeFlags = (result.data?.flags ?: 0) and
+                (Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION)
+            val flagsToKeep = if (takeFlags != 0) takeFlags else {
+                Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+            }
+            runCatching {
+                context.contentResolver.takePersistableUriPermission(uri, flagsToKeep)
+            }
+            prefsRepo.saveTargetFilesDir(uri.toString())
+            settings = prefsRepo.loadSettings()
+            showToast("已授權 SAF 目標資料夾：${PathSanitizer.extractDisplayName(uri.toString())}")
+            reloadAllData()
+        }
+    }
+
+    fun requestStoragePermission() {
+        runCatching {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                val intent = PermissionHelper.buildManageAllFilesIntent(context)
+                if (intent != null) allFilesLauncher.launch(intent)
+            } else {
+                legacyPermLauncher.launch(PermissionHelper.LEGACY_PERMISSIONS)
+            }
+        }.onFailure { ex ->
+            showToast("開啟權限設定失敗：${ex.message ?: ex.javaClass.simpleName}")
+        }
+    }
+
+    fun launchSafTreePicker() {
+        runCatching {
+            safTreeLauncher.launch(PermissionHelper.buildSafTreeIntent())
+        }.onFailure { ex ->
+            showToast("系統不支援 SAF 資料夾授權：${ex.message ?: ex.javaClass.simpleName}")
+        }
+    }
+
+    fun navigateExplorerTab(newLocation: String, tabIdx: Int = activeExplorerTabIndex) {
+        val updated = explorerTabs.toMutableList()
+        val current = updated.getOrNull(tabIdx) ?: return
+        val label = PathSanitizer.extractDisplayName(newLocation).take(12)
+        updated[tabIdx] = current.copy(path = newLocation, title = label)
+        explorerTabs = updated
+        selectedPaths = emptySet()
+    }
+
+    fun handleGestureMatched(match: GestureMatchResult) {
+        when (match) {
+            is GestureMatchResult.BuiltIn -> {
+                showGesturePad = false
+                when (match.gesture) {
+                    BuiltInGesture.HORIZONTAL_LINE -> {
+                        currentMainTab = 1
+                        activeExplorerTabIndex = 0
+                        navigateExplorerTab(settings.sourceParentDir, 0)
+                        showPastePromptBanner = false
+                        showToast("手勢「一」➔ 已跳轉至帳號母資料夾")
+                    }
+                    BuiltInGesture.CIRCLE -> {
+                        if (settings.targetFilesDir.isBlank()) {
+                            showToast("尚未設定目標 files 資料夾，請先至設定頁指定")
+                            return
+                        }
+                        currentMainTab = 1
+                        val targetTabIndex = explorerTabs.indexOfFirst { it.id == "tab2" }.let {
+                            if (it >= 0) it else {
+                                explorerTabs = explorerTabs + ExplorerTab("tab2", "目標files", settings.targetFilesDir)
+                                explorerTabs.lastIndex
+                            }
+                        }
+                        activeExplorerTabIndex = targetTabIndex
+                        navigateExplorerTab(settings.targetFilesDir, targetTabIndex)
+                        if (clipboard != null && settings.gestureOAutoPastePrompt) {
+                            showPastePromptBanner = true
+                        }
+                        showToast("手勢「O」➔ 已進入目標遊戲 files 資料夾")
+                    }
+                }
+            }
+            is GestureMatchResult.Custom -> {
+                showGesturePad = false
+                val binding = customGestures.firstOrNull { it.template.id == match.template.id }
+                if (binding != null) {
+                    currentMainTab = 1
+                    navigateExplorerTab(binding.targetPath)
+                    showToast("手勢「${binding.template.label}」➔ 已跳轉")
+                }
+            }
+            GestureMatchResult.Unrecognized -> Unit
+        }
+    }
+
+    Scaffold(
+        snackbarHost = { SnackbarHost(hostState = snackbarHostState) },
+        topBar = {
+            TopAppBar(
+                colors = TopAppBarDefaults.topAppBarColors(
+                    containerColor = Cm2Colors.PrimaryBlue,
+                    titleContentColor = Color.White,
+                ),
+                title = {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Column {
+                            Text("cm2explorer", fontWeight = FontWeight.Bold)
+                            Text(
+                                text = "一鍵複製貼上 · 無廣告 v${BuildConfig.VERSION_NAME}",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = Color(0xFFE3F2FD),
+                            )
+                        }
+                    }
+                },
+                actions = {
+                    Surface(
+                        color = Color(0x33FFFFFF),
+                        shape = MaterialTheme.shapes.small,
+                    ) {
+                        Text(
+                            text = if (diagnostics.hasStorageAccess) "權限正常" else "需授權",
+                            color = Color.White,
+                            style = MaterialTheme.typography.labelSmall,
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                        )
+                    }
+                    IconButton(onClick = { showAboutDialog = true }) {
+                        Icon(
+                            Icons.Filled.Info,
+                            contentDescription = "關於與檢查更新",
+                            tint = Color.White,
+                        )
+                    }
+                },
+            )
+        },
+        bottomBar = {
+            NavigationBar {
+                NavigationBarItem(
+                    selected = currentMainTab == 0,
+                    onClick = { currentMainTab = 0 },
+                    icon = { Icon(Icons.Filled.Bolt, contentDescription = null) },
+                    label = { Text("一鍵切換") },
+                )
+                NavigationBarItem(
+                    selected = currentMainTab == 1,
+                    onClick = { currentMainTab = 1 },
+                    icon = { Icon(Icons.Filled.Folder, contentDescription = null) },
+                    label = { Text("檔案管理") },
+                )
+                NavigationBarItem(
+                    selected = currentMainTab == 2,
+                    onClick = {
+                        currentMainTab = 2
+                        reloadAllData()
+                    },
+                    icon = { Icon(Icons.Filled.History, contentDescription = null) },
+                    label = { Text("紀錄備份") },
+                )
+                NavigationBarItem(
+                    selected = currentMainTab == 3,
+                    onClick = { currentMainTab = 3 },
+                    icon = { Icon(Icons.Filled.Settings, contentDescription = null) },
+                    label = { Text("設定") },
+                )
+            }
+        },
+    ) { innerPadding ->
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(innerPadding),
+        ) {
+            when (currentMainTab) {
+                0 -> QuickSwitchScreen(
+                    settings = settings,
+                    hasStoragePermission = diagnostics.hasStorageAccess,
+                    storageStats = storageStats,
+                    accounts = accounts,
+                    targetSummary = targetSummary,
+                    activeAccountName = activeAccountName,
+                    hasLatestSnapshot = snapshots.isNotEmpty(),
+                    onRequestPermission = { requestStoragePermission() },
+                    onPickSourceParent = { pickerPurpose = PickerPurpose.SOURCE_PARENT },
+                    onPickTargetDir = {
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && !PermissionHelper.hasBasicStorageAccess(context)) {
+                            launchSafTreePicker()
+                        } else {
+                            pickerPurpose = PickerPurpose.TARGET_FILES
+                        }
+                    },
+                    onRefresh = { reloadAllData() },
+                    onSwitchAccount = { account ->
+                        ioExecutor.execute {
+                            val attempt = runCatching {
+                                switchUseCase.switchAccount(
+                                    accountFolderPath = account.folderPath,
+                                    targetFilesDir = settings.targetFilesDir,
+                                    snapshotRoot = snapshotRoot,
+                                    requiredFiles = settings.requiredFiles,
+                                    createSnapshot = settings.autoSnapshotBeforeOverwrite,
+                                )
+                            }
+                            mainHandler.post {
+                                reloadAllData()
+                                attempt.onSuccess { res ->
+                                    if (res.success) {
+                                        showToast("已切換至「${res.accountName}」(${res.durationMs}ms)")
+                                        if (settings.autoLaunchGameAfterSwitch) {
+                                            if (!PermissionHelper.launchTowerOfSaviors(context)) {
+                                                showToast("未偵測到神魔之塔 APP，請手動開啟")
+                                            }
+                                        }
+                                    } else {
+                                        val rb = if (res.rolledBack) "（已自動回滾原檔案）" else ""
+                                        showToast("切換失敗$rb：${res.errorMessage ?: "未知錯誤"}")
+                                    }
+                                }.onFailure { ex ->
+                                    showToast("切換異常：${ex.message ?: ex.javaClass.simpleName}")
+                                }
+                            }
+                        }
+                    },
+                    onBackupTargetToAccount = { account ->
+                        ioExecutor.execute {
+                            val attempt = runCatching {
+                                switchUseCase.backupCurrentToAccount(
+                                    accountFolderPath = account.folderPath,
+                                    targetFilesDir = settings.targetFilesDir,
+                                    snapshotRoot = snapshotRoot,
+                                    requiredFiles = settings.requiredFiles,
+                                )
+                            }
+                            mainHandler.post {
+                                reloadAllData()
+                                attempt.onSuccess { res ->
+                                    if (res.success) {
+                                        showToast("已將目標區檔案回寫覆蓋至「${res.accountName}」")
+                                    } else {
+                                        showToast("回寫失敗：${res.errorMessage}")
+                                    }
+                                }.onFailure { ex ->
+                                    showToast("回寫異常：${ex.message ?: ex.javaClass.simpleName}")
+                                }
+                            }
+                        }
+                    },
+                    onRestoreLatestSnapshot = {
+                        ioExecutor.execute {
+                            val restored = runCatching {
+                                val rec = snapshotManager.restoreLatestSnapshot(snapshotRoot)
+                                if (rec != null) {
+                                    runCatching {
+                                        logger.append(
+                                            SwitchLogEntry(
+                                                timestamp = logger.newTimestamp(),
+                                                action = LogAction.RESTORE_SNAPSHOT,
+                                                accountName = rec.accountLabel,
+                                                sourceDir = rec.snapshotDir,
+                                                targetDir = rec.targetDir,
+                                                files = rec.backedUpFiles,
+                                                sha256Summary = "restored",
+                                                snapshotPath = rec.snapshotDir,
+                                                status = LogStatus.SUCCESS,
+                                                durationMs = 0L,
+                                            ),
+                                        )
+                                    }
+                                }
+                                rec
+                            }
+                            mainHandler.post {
+                                restored.onSuccess { rec ->
+                                    if (rec != null) {
+                                        showToast("已還原快照：${rec.accountLabel}")
+                                        reloadAllData()
+                                    } else {
+                                        showToast("沒有可還原的快照")
+                                    }
+                                }.onFailure { ex ->
+                                    showToast("還原失敗：${ex.message ?: ex.javaClass.simpleName}")
+                                }
+                            }
+                        }
+                    },
+                    onLaunchGame = {
+                        if (!PermissionHelper.launchTowerOfSaviors(context)) {
+                            showToast("找不到已安裝的神魔之塔套件 (com.madhead.tos.* / com.medhead.tos.*)")
+                        }
+                    },
+                )
+
+                1 -> FileExplorerScreen(
+                    tabs = explorerTabs,
+                    activeTabIndex = activeExplorerTabIndex,
+                    entries = explorerEntries,
+                    selectedPaths = selectedPaths,
+                    clipboard = clipboard,
+                    sortField = sortField,
+                    sortAscending = sortAscending,
+                    isGridView = isGridView,
+                    showPastePromptBanner = showPastePromptBanner,
+                    onSelectTab = { idx ->
+                        activeExplorerTabIndex = idx
+                        selectedPaths = emptySet()
+                    },
+                    onAddTab = {
+                        val newIdx = explorerTabs.size
+                        val defaultPath = Environment.getExternalStorageDirectory()?.absolutePath ?: settings.sourceParentDir
+                        explorerTabs = explorerTabs + ExplorerTab("tab_${System.currentTimeMillis()}", "本機", defaultPath)
+                        activeExplorerTabIndex = newIdx
+                    },
+                    onCloseTab = { idx ->
+                        if (explorerTabs.size > 1) {
+                            val updated = explorerTabs.toMutableList().apply { removeAt(idx) }
+                            explorerTabs = updated
+                            activeExplorerTabIndex = activeExplorerTabIndex.coerceAtMost(updated.lastIndex)
+                        }
+                    },
+                    onNavigateTo = { path -> navigateExplorerTab(path) },
+                    onGoUp = {
+                        val cur = explorerTabs.getOrNull(activeExplorerTabIndex)?.path ?: return@FileExplorerScreen
+                        if (!PathSanitizer.isSafContentUri(cur)) {
+                            val parent = File(cur).parentFile
+                            if (parent != null && parent.exists() && parent.canRead()) {
+                                navigateExplorerTab(parent.absolutePath)
+                            }
+                        }
+                    },
+                    onGoHome = { navigateExplorerTab(settings.sourceParentDir) },
+                    onRefresh = { reloadAllData() },
+                    onToggleGridView = { isGridView = !isGridView },
+                    onChangeSort = { field, asc ->
+                        sortField = field
+                        sortAscending = asc
+                    },
+                    onToggleSelect = { path ->
+                        selectedPaths = if (path in selectedPaths) selectedPaths - path else selectedPaths + path
+                    },
+                    onSelectAll = { selectedPaths = explorerEntries.map { it.path }.toSet() },
+                    onClearSelection = { selectedPaths = emptySet() },
+                    onCopySelected = {
+                        val cur = explorerTabs.getOrNull(activeExplorerTabIndex)?.path ?: return@FileExplorerScreen
+                        val chosen = explorerEntries.filter { it.path in selectedPaths }
+                        if (chosen.isNotEmpty()) {
+                            clipboard = ClipboardPayload(ClipboardMode.COPY, cur, chosen)
+                            selectedPaths = emptySet()
+                            showToast("已複製 ${chosen.size} 個項目（畫「O」可快速跳至目標資料夾）")
+                        }
+                    },
+                    onCutSelected = {
+                        val cur = explorerTabs.getOrNull(activeExplorerTabIndex)?.path ?: return@FileExplorerScreen
+                        val chosen = explorerEntries.filter { it.path in selectedPaths }
+                        if (chosen.isNotEmpty()) {
+                            clipboard = ClipboardPayload(ClipboardMode.CUT, cur, chosen)
+                            selectedPaths = emptySet()
+                            showToast("已剪下 ${chosen.size} 個項目")
+                        }
+                    },
+                    onSoftDeleteSelected = {
+                        val chosen = explorerEntries.filter { it.path in selectedPaths }
+                        ioExecutor.execute {
+                            var okCount = 0
+                            var errMsg: String? = null
+                            for (item in chosen) {
+                                runCatching {
+                                    snapshotManager.softDelete(item.path, trashRoot)
+                                }.onSuccess { okCount++ }.onFailure { errMsg = it.message }
+                            }
+                            mainHandler.post {
+                                selectedPaths = emptySet()
+                                reloadAllData()
+                                if (errMsg != null) {
+                                    showToast("部分刪除失敗：$errMsg")
+                                } else {
+                                    showToast("已將 $okCount 個項目移至軟刪除回收筒")
+                                }
+                            }
+                        }
+                    },
+                    onRenameEntry = { entry, newName ->
+                        val cur = explorerTabs.getOrNull(activeExplorerTabIndex)?.path ?: return@FileExplorerScreen
+                        ioExecutor.execute {
+                            val res = runCatching { fileOps.renameEntry(cur, entry, newName) }
+                            mainHandler.post {
+                                selectedPaths = emptySet()
+                                reloadAllData()
+                                res.onSuccess { showToast("已重新命名為 $newName") }
+                                    .onFailure { showToast("改名失敗：${it.message}") }
+                            }
+                        }
+                    },
+                    onCreateFolder = { folderName ->
+                        val cur = explorerTabs.getOrNull(activeExplorerTabIndex)?.path ?: return@FileExplorerScreen
+                        ioExecutor.execute {
+                            val res = runCatching { fileOps.createFolder(cur, folderName) }
+                            mainHandler.post {
+                                reloadAllData()
+                                res.onSuccess { showToast("已建立資料夾：$folderName") }
+                                    .onFailure { showToast("建立失敗：${it.message}") }
+                            }
+                        }
+                    },
+                    onPasteHere = { overwrite ->
+                        val payload = clipboard ?: return@FileExplorerScreen
+                        val cur = explorerTabs.getOrNull(activeExplorerTabIndex)?.path ?: return@FileExplorerScreen
+                        ioExecutor.execute {
+                            val attempt = runCatching {
+                                fileOps.pasteClipboard(
+                                    payload = payload,
+                                    targetDir = cur,
+                                    overwrite = overwrite,
+                                    snapshotRoot = snapshotRoot,
+                                    createSnapshot = settings.autoSnapshotBeforeOverwrite,
+                                )
+                            }
+                            mainHandler.post {
+                                attempt.onSuccess { res ->
+                                    if (res.success) {
+                                        if (payload.mode == ClipboardMode.CUT) clipboard = null
+                                        showPastePromptBanner = false
+                                        showToast("貼上完成：成功 ${res.pastedCount}，略過 ${res.skippedCount}")
+                                    } else {
+                                        showToast("貼上失敗：${res.errorMessage}")
+                                    }
+                                }.onFailure { ex ->
+                                    showToast("貼上異常：${ex.message ?: ex.javaClass.simpleName}")
+                                }
+                                reloadAllData()
+                            }
+                        }
+                    },
+                    onClearClipboard = {
+                        clipboard = null
+                        showPastePromptBanner = false
+                    },
+                    onDismissPastePrompt = { showPastePromptBanner = false },
+                    onOpenGesturePad = { showGesturePad = true },
+                )
+
+                2 -> LogsAndBackupScreen(
+                    logs = logs,
+                    snapshots = snapshots,
+                    trashEntries = trashEntries,
+                    csvPath = logger.csvFilePath,
+                    markdownPath = logger.markdownFilePath,
+                    markdownPreviewText = markdownText,
+                    onRestoreSnapshot = { snap ->
+                        ioExecutor.execute {
+                            val res = runCatching { snapshotManager.restoreSnapshot(snap.snapshotId, snapshotRoot) }
+                            mainHandler.post {
+                                reloadAllData()
+                                res.onSuccess { showToast("已還原快照：${snap.accountLabel}") }
+                                    .onFailure { showToast("還原失敗：${it.message}") }
+                            }
+                        }
+                    },
+                    onRestoreTrash = { trash ->
+                        ioExecutor.execute {
+                            val res = runCatching { snapshotManager.restoreFromTrash(trash.trashId, trashRoot) }
+                            mainHandler.post {
+                                reloadAllData()
+                                res.onSuccess { showToast("已還原：${trash.itemName}") }
+                                    .onFailure { showToast("還原失敗：${it.message}") }
+                            }
+                        }
+                    },
+                    onPurgeTrash = { trash ->
+                        ioExecutor.execute {
+                            runCatching { storage.deleteRecursively(trash.trashItemDir) }
+                            mainHandler.post {
+                                reloadAllData()
+                                showToast("已永久移除：${trash.itemName}")
+                            }
+                        }
+                    },
+                    onShareLogText = { title, content ->
+                        runCatching {
+                            val sendIntent = Intent(Intent.ACTION_SEND).apply {
+                                type = "text/plain"
+                                putExtra(Intent.EXTRA_SUBJECT, title)
+                                putExtra(Intent.EXTRA_TEXT, content)
+                            }
+                            context.startActivity(Intent.createChooser(sendIntent, "分享紀錄檔"))
+                        }.onFailure { ex ->
+                            showToast("無法開啟分享視窗：${ex.message ?: ex.javaClass.simpleName}")
+                        }
+                    },
+                    onRefresh = { reloadAllData() },
+                )
+
+                3 -> SettingsScreen(
+                    settings = settings,
+                    diagnostics = diagnostics,
+                    customGestures = customGestures,
+                    onPickSourceParent = { pickerPurpose = PickerPurpose.SOURCE_PARENT },
+                    onPickTargetDirect = { pickerPurpose = PickerPurpose.TARGET_FILES },
+                    onPickTargetSaf = { launchSafTreePicker() },
+                    onAutoDetectTarget = {
+                        val detected = PermissionHelper.detectDirectTosFilesDir(context)
+                        if (detected != null) {
+                            prefsRepo.saveTargetFilesDir(detected)
+                            settings = prefsRepo.loadSettings()
+                            showToast("已自動偵測到：$detected")
+                        } else {
+                            showToast("未能直接讀取 Android/data，請嘗試按「SAF授權」選取神魔 files 資料夾")
+                        }
+                    },
+                    onSaveRequiredFiles = { list ->
+                        prefsRepo.saveRequiredFiles(list)
+                        settings = prefsRepo.loadSettings()
+                        showToast("已更新目標檔名：${list.joinToString(", ")}")
+                    },
+                    onUpdateFlags = { autoSnap, confirmSw, autoLaunch, gesturePaste ->
+                        prefsRepo.updateFlags(autoSnap, confirmSw, autoLaunch, gesturePaste)
+                        settings = prefsRepo.loadSettings()
+                    },
+                    onTestBuiltInGestures = { showGesturePad = true },
+                    onDeleteCustomGesture = { id ->
+                        val next = customGestures.filterNot { it.template.id == id }
+                        prefsRepo.saveCustomGestures(next)
+                        customGestures = next
+                    },
+                    onRequestPermission = { requestStoragePermission() },
+                    onOpenAboutAndUpdate = { showAboutDialog = true },
+                    onToggleAutoCheckUpdate = { enabled ->
+                        prefsRepo.updateFlags(autoCheckUpdate = enabled)
+                        settings = prefsRepo.loadSettings()
+                    },
+                )
+            }
+        }
+    }
+
+    // Built-in Visual Folder Picker Dialog
+    if (pickerPurpose != PickerPurpose.NONE) {
+        val initial = if (pickerPurpose == PickerPurpose.SOURCE_PARENT) {
+            settings.sourceParentDir
+        } else {
+            settings.targetFilesDir
+        }
+        FolderPickerDialog(
+            title = if (pickerPurpose == PickerPurpose.SOURCE_PARENT) {
+                "選擇第 1 分頁母資料夾（帳號分類區）"
+            } else {
+                "選擇目標遊戲 files 資料夾"
+            },
+            initialPath = initial,
+            storage = storage,
+            hasStoragePermission = diagnostics.hasStorageAccess,
+            onRequestPermission = { requestStoragePermission() },
+            onDismiss = { pickerPurpose = PickerPurpose.NONE },
+            onSelectFolder = { chosenPath ->
+                if (pickerPurpose == PickerPurpose.SOURCE_PARENT) {
+                    prefsRepo.saveSourceParentDir(chosenPath, markFirstRunDone = true)
+                    settings = prefsRepo.loadSettings()
+                    showToast("已設定第 1 分頁母資料夾：${PathSanitizer.extractDisplayName(chosenPath)}")
+                } else {
+                    prefsRepo.saveTargetFilesDir(chosenPath)
+                    settings = prefsRepo.loadSettings()
+                    showToast("已設定目標資料夾：${PathSanitizer.extractDisplayName(chosenPath)}")
+                }
+                pickerPurpose = PickerPurpose.NONE
+                reloadAllData()
+            },
+        )
+    }
+
+    if (showGesturePad) {
+        GesturePadOverlay(
+            recognizer = gestureRecognizer,
+            onDismiss = { showGesturePad = false },
+            onGestureMatched = { handleGestureMatched(it) },
+        )
+    }
+
+    if (showAboutDialog) {
+        AboutAndUpdateDialog(
+            autoCheckUpdate = settings.autoCheckUpdateOnLaunch,
+            lastCheckSummary = settings.lastUpdateCheckSummary,
+            isChecking = isCheckingUpdate,
+            latestResult = latestUpdateResult,
+            onToggleAutoCheck = { enabled ->
+                prefsRepo.updateFlags(autoCheckUpdate = enabled)
+                settings = prefsRepo.loadSettings()
+            },
+            onManualCheckUpdate = { runUpdateCheck(manual = true) },
+            onOpenUrl = { rawUrl ->
+                if (!VersionComparator.isTrustedUpdateUrl(rawUrl)) {
+                    showToast("已阻擋非信任的外部網址")
+                } else {
+                    runCatching {
+                        context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(rawUrl)))
+                    }.onFailure { ex ->
+                        showToast("無法開啟瀏覽器：${ex.message ?: ex.javaClass.simpleName}")
+                    }
+                }
+            },
+            onDismiss = { showAboutDialog = false },
+        )
+    }
+
+    lastCrashReport?.let { crashText ->
+        AlertDialog(
+            onDismissRequest = { lastCrashReport = null },
+            title = { Text("偵測到上次異常閃退紀錄", fontWeight = FontWeight.Bold) },
+            text = {
+                Column(
+                    modifier = Modifier
+                        .height(260.dp)
+                        .verticalScroll(rememberScrollState()),
+                ) {
+                    Text(
+                        text = crashText,
+                        fontFamily = FontFamily.Monospace,
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        clipboardManager.setText(AnnotatedString(crashText))
+                        showToast("已複製錯誤報告至剪貼簿")
+                        lastCrashReport = null
+                    },
+                ) { Text("複製錯誤報告") }
+            },
+            dismissButton = {
+                TextButton(onClick = { lastCrashReport = null }) { Text("關閉") }
+            },
+        )
+    }
+}
