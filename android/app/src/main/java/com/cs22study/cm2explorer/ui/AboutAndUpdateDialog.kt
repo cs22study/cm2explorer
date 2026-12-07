@@ -52,7 +52,7 @@ fun AboutAndUpdateDialog(
         title = {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Image(
-                    painter = painterResource(id = R.mipmap.ic_launcher),
+                    painter = painterResource(id = R.drawable.ic_app_logo),
                     contentDescription = "cm2explorer Logo",
                     modifier = Modifier.size(44.dp),
                 )
