@@ -46,6 +46,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -88,6 +89,8 @@ import com.cs22study.cm2explorer.data.CrashGuard
 import com.cs22study.cm2explorer.data.HybridStoragePort
 import com.cs22study.cm2explorer.data.PermissionHelper
 import com.cs22study.cm2explorer.data.UpdateCheckResult
+import com.cs22study.cm2explorer.shizuku.ShizukuActionResult
+import com.cs22study.cm2explorer.shizuku.ShizukuManager
 import com.cs22study.cm2explorer.ui.AboutAndUpdateDialog
 import com.cs22study.cm2explorer.ui.Cm2Colors
 import com.cs22study.cm2explorer.ui.Cm2Theme
@@ -106,6 +109,7 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         CrashGuard.install(this)
+        ShizukuManager.init(this)
         setContent {
             Cm2Theme {
                 Cm2ExplorerApp()
@@ -218,7 +222,7 @@ private fun Cm2ExplorerApp() {
             val entries = runCatching {
                 if (curTabPath.isNotBlank()) fileOps.listAndSort(curTabPath, sortField, sortAscending) else emptyList()
             }.getOrDefault(emptyList())
-            val diag = PermissionHelper.collectDiagnostics(context)
+            val diag = PermissionHelper.collectDiagnostics(context, storage)
             val stats = PermissionHelper.getInternalStorageStats()
 
             mainHandler.post {
@@ -275,6 +279,35 @@ private fun Cm2ExplorerApp() {
     LaunchedEffect(Unit) {
         if (settings.autoCheckUpdateOnLaunch) {
             runUpdateCheck(manual = false)
+        }
+    }
+
+    DisposableEffect(Unit) {
+        val listener: () -> Unit = {
+            ioExecutor.execute {
+                val diag = PermissionHelper.collectDiagnostics(context, storage)
+                val currentTarget = prefsRepo.loadSettings().targetFilesDir
+                val autoTarget = if (currentTarget.isBlank() && diag.shizukuStatus.isServiceConnected) {
+                    diag.directTosFilesDir
+                } else {
+                    null
+                }
+                if (autoTarget != null) {
+                    prefsRepo.saveTargetFilesDir(autoTarget)
+                }
+                mainHandler.post {
+                    diagnostics = diag
+                    if (autoTarget != null) {
+                        settings = prefsRepo.loadSettings()
+                        showToast("Shizuku 已連線並自動偵測目標：$autoTarget")
+                    }
+                    reloadAllData()
+                }
+            }
+        }
+        ShizukuManager.addStatusListener(listener)
+        onDispose {
+            ShizukuManager.removeStatusListener(listener)
         }
     }
 
@@ -336,6 +369,41 @@ private fun Cm2ExplorerApp() {
             safTreeLauncher.launch(PermissionHelper.buildSafTreeIntent())
         }.onFailure { ex ->
             showToast("系統不支援 SAF 資料夾授權：${ex.message ?: ex.javaClass.simpleName}")
+        }
+    }
+
+    fun openShizukuApp() {
+        if (!ShizukuManager.openShizukuApp(context)) {
+            showToast("找不到 Shizuku APP，請先安裝 Shizuku")
+        }
+    }
+
+    fun requestShizukuPermission() {
+        when (val res = ShizukuManager.requestPermissionAndBind(context)) {
+            ShizukuActionResult.PermissionRequested -> {
+                showToast("已發送 Shizuku 授權請求，請在彈窗點選「永遠允許」")
+            }
+            ShizukuActionResult.AlreadyConnected -> {
+                showToast("Shizuku 檔案服務已連線")
+                reloadAllData()
+            }
+            ShizukuActionResult.BindingStarted -> {
+                showToast("Shizuku 已授權，正在連線服務...")
+                reloadAllData()
+            }
+            ShizukuActionResult.NotInstalled -> {
+                showToast("尚未安裝 Shizuku，請先安裝 Shizuku APP")
+            }
+            ShizukuActionResult.ServiceNotRunning -> {
+                showToast("Shizuku 服務尚未啟動，請先開啟 Shizuku 並以無線偵錯啟動")
+                openShizukuApp()
+            }
+            ShizukuActionResult.UnsupportedSdk -> {
+                showToast("此 Android 版本無需 Shizuku")
+            }
+            is ShizukuActionResult.Error -> {
+                showToast("Shizuku 授權失敗：${res.message}")
+            }
         }
     }
 
@@ -420,7 +488,13 @@ private fun Cm2ExplorerApp() {
                         shape = MaterialTheme.shapes.small,
                     ) {
                         Text(
-                            text = if (diagnostics.hasStorageAccess) "權限正常" else "需授權",
+                            text = when {
+                                Build.VERSION.SDK_INT >= Build.VERSION_CODES.R &&
+                                    diagnostics.hasStorageAccess &&
+                                    diagnostics.shizukuStatus.isServiceConnected -> "Shizuku就緒"
+                                diagnostics.hasStorageAccess -> "權限正常"
+                                else -> "需授權"
+                            },
                             color = Color.White,
                             style = MaterialTheme.typography.labelSmall,
                             modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
@@ -477,20 +551,16 @@ private fun Cm2ExplorerApp() {
                 0 -> QuickSwitchScreen(
                     settings = settings,
                     hasStoragePermission = diagnostics.hasStorageAccess,
+                    shizukuStatus = diagnostics.shizukuStatus,
                     storageStats = storageStats,
                     accounts = accounts,
                     targetSummary = targetSummary,
                     activeAccountName = activeAccountName,
                     hasLatestSnapshot = snapshots.isNotEmpty(),
                     onRequestPermission = { requestStoragePermission() },
+                    onRequestShizuku = { requestShizukuPermission() },
                     onPickSourceParent = { pickerPurpose = PickerPurpose.SOURCE_PARENT },
-                    onPickTargetDir = {
-                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && !PermissionHelper.hasBasicStorageAccess(context)) {
-                            launchSafTreePicker()
-                        } else {
-                            pickerPurpose = PickerPurpose.TARGET_FILES
-                        }
-                    },
+                    onPickTargetDir = { pickerPurpose = PickerPurpose.TARGET_FILES },
                     onRefresh = { reloadAllData() },
                     onSwitchAccount = { account ->
                         ioExecutor.execute {
@@ -623,9 +693,12 @@ private fun Cm2ExplorerApp() {
                     onGoUp = {
                         val cur = explorerTabs.getOrNull(activeExplorerTabIndex)?.path ?: return@FileExplorerScreen
                         if (!PathSanitizer.isSafContentUri(cur)) {
-                            val parent = File(cur).parentFile
-                            if (parent != null && parent.exists() && parent.canRead()) {
-                                navigateExplorerTab(parent.absolutePath)
+                            val parent = File(cur).parentFile ?: return@FileExplorerScreen
+                            ioExecutor.execute {
+                                val canEnter = runCatching { storage.isDirectory(parent.absolutePath) }.getOrDefault(false)
+                                if (canEnter) {
+                                    mainHandler.post { navigateExplorerTab(parent.absolutePath) }
+                                }
                             }
                         }
                     },
@@ -799,13 +872,23 @@ private fun Cm2ExplorerApp() {
                     onPickTargetDirect = { pickerPurpose = PickerPurpose.TARGET_FILES },
                     onPickTargetSaf = { launchSafTreePicker() },
                     onAutoDetectTarget = {
-                        val detected = PermissionHelper.detectDirectTosFilesDir(context)
-                        if (detected != null) {
-                            prefsRepo.saveTargetFilesDir(detected)
-                            settings = prefsRepo.loadSettings()
-                            showToast("已自動偵測到：$detected")
-                        } else {
-                            showToast("未能直接讀取 Android/data，請嘗試按「SAF授權」選取神魔 files 資料夾")
+                        ioExecutor.execute {
+                            val detected = PermissionHelper.detectDirectTosFilesDir(context, storage)
+                            mainHandler.post {
+                                if (detected != null) {
+                                    prefsRepo.saveTargetFilesDir(detected)
+                                    settings = prefsRepo.loadSettings()
+                                    showToast("已自動偵測到：$detected")
+                                    reloadAllData()
+                                } else {
+                                    val hint = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && !diagnostics.shizukuStatus.isServiceConnected) {
+                                        "未能讀取 Android/data，請先點「向 Shizuku 請求授權 / 連線」後再試"
+                                    } else {
+                                        "未偵測到神魔之塔 files 資料夾，請點「本機瀏覽」手動指定"
+                                    }
+                                    showToast(hint)
+                                }
+                            }
                         }
                     },
                     onSaveRequiredFiles = { list ->
@@ -824,6 +907,8 @@ private fun Cm2ExplorerApp() {
                         customGestures = next
                     },
                     onRequestPermission = { requestStoragePermission() },
+                    onRequestShizuku = { requestShizukuPermission() },
+                    onOpenShizukuApp = { openShizukuApp() },
                     onOpenAboutAndUpdate = { showAboutDialog = true },
                     onToggleAutoCheckUpdate = { enabled ->
                         prefsRepo.updateFlags(autoCheckUpdate = enabled)
@@ -850,7 +935,10 @@ private fun Cm2ExplorerApp() {
             initialPath = initial,
             storage = storage,
             hasStoragePermission = diagnostics.hasStorageAccess,
+            shizukuStatus = diagnostics.shizukuStatus,
             onRequestPermission = { requestStoragePermission() },
+            onRequestShizuku = { requestShizukuPermission() },
+            onOpenShizukuApp = { openShizukuApp() },
             onDismiss = { pickerPurpose = PickerPurpose.NONE },
             onSelectFolder = { chosenPath ->
                 if (pickerPurpose == PickerPurpose.SOURCE_PARENT) {

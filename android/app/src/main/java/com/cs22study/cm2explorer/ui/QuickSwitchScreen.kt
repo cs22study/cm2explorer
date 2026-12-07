@@ -1,5 +1,6 @@
 package com.cs22study.cm2explorer.ui
 
+import android.os.Build
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -59,17 +60,20 @@ import com.cs22study.cm2explorer.core.switcher.AccountFolderStatus
 import com.cs22study.cm2explorer.core.switcher.TargetFilesSummary
 import com.cs22study.cm2explorer.data.AppSettings
 import com.cs22study.cm2explorer.data.StorageStats
+import com.cs22study.cm2explorer.shizuku.ShizukuStatus
 
 @Composable
 fun QuickSwitchScreen(
     settings: AppSettings,
     hasStoragePermission: Boolean,
+    shizukuStatus: ShizukuStatus,
     storageStats: StorageStats,
     accounts: List<AccountFolderStatus>,
     targetSummary: TargetFilesSummary,
     activeAccountName: String?,
     hasLatestSnapshot: Boolean,
     onRequestPermission: () -> Unit,
+    onRequestShizuku: () -> Unit,
     onPickSourceParent: () -> Unit,
     onPickTargetDir: () -> Unit,
     onRefresh: () -> Unit,
@@ -96,8 +100,13 @@ fun QuickSwitchScreen(
             .fillMaxSize()
             .padding(horizontal = 12.dp, vertical = 8.dp),
     ) {
+        val needsShizukuForTarget = Build.VERSION.SDK_INT >= Build.VERSION_CODES.R &&
+            shizukuStatus.isInstalled &&
+            !shizukuStatus.isServiceConnected &&
+            (settings.targetFilesDir.isBlank() || settings.targetFilesDir.contains("/Android/data", ignoreCase = true))
+
         // Permission or First-Time Setup Onboarding Card
-        if (!hasStoragePermission || !settings.firstRunSetupDone || settings.targetFilesDir.isBlank()) {
+        if (!hasStoragePermission || !settings.firstRunSetupDone || settings.targetFilesDir.isBlank() || needsShizukuForTarget) {
             Card(
                 colors = CardDefaults.cardColors(containerColor = Cm2Colors.AmberBg),
                 border = BorderStroke(1.dp, Cm2Colors.AmberGold),
@@ -107,7 +116,11 @@ fun QuickSwitchScreen(
             ) {
                 Column(modifier = Modifier.padding(12.dp)) {
                     Text(
-                        text = "初次使用快速設定",
+                        text = if (needsShizukuForTarget && hasStoragePermission) {
+                            "Android 11+ / HyperOS 需授權 Shizuku 存取 Android/data"
+                        } else {
+                            "初次使用快速設定"
+                        },
                         style = MaterialTheme.typography.titleSmall,
                         fontWeight = FontWeight.Bold,
                         color = Cm2Colors.AmberGold,
@@ -126,11 +139,22 @@ fun QuickSwitchScreen(
                                 Text("1. 授予儲存權限", maxLines = 1)
                             }
                         }
-                        OutlinedButton(
-                            onClick = onPickSourceParent,
-                            modifier = Modifier.weight(1f),
-                        ) {
-                            Text("選第1分頁母資料夾", maxLines = 1)
+                        if (needsShizukuForTarget) {
+                            Button(
+                                onClick = onRequestShizuku,
+                                colors = ButtonDefaults.buttonColors(containerColor = Cm2Colors.PrimaryBlue),
+                                modifier = Modifier.weight(1f),
+                            ) {
+                                Text("授權 Shizuku", maxLines = 1)
+                            }
+                        }
+                        if (!settings.firstRunSetupDone) {
+                            OutlinedButton(
+                                onClick = onPickSourceParent,
+                                modifier = Modifier.weight(1f),
+                            ) {
+                                Text("選第1分頁母資料夾", maxLines = 1)
+                            }
                         }
                         if (settings.targetFilesDir.isBlank()) {
                             OutlinedButton(

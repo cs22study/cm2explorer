@@ -35,9 +35,9 @@
 - 若小米平板有開啟「手機雙開」或「第二空間」，遊戲資料夾可能不在 `/storage/emulated/0/Android/data/...`，而是在 `/storage/emulated/999/Android/data/...`。
 - 本工具設定頁支援**手動指定目標路徑**與動態掃描，可自由對應不同 User ID 路徑。
 
-### 4. 架構無痛接軌設計（已預留）
-- 目前 `:core` 業務邏輯（`OneTapSwitchUseCase`、`SnapshotManager`、`LocalHistoryLogger`、`FileOperationsUseCase`）全數透過 `StoragePort` 介面運作，與底層實作完全解耦。
-- 後續只需在 `app/` 新增 `ShizukuStorageAdapter : StoragePort`（實作 `rikka.shizuku:api` + `IShizukuFileService.aidl`）並注入 `HybridStoragePort`，即可讓《一鍵切換》、《手勢跳轉》與《自動快照》直接透過 Shizuku 操作小米平板的 `Android/data`，無須改動任何核心邏輯與 UI。
+### 4. 架構無痛接軌設計（已於 `v0.2.5` 實作並實機驗證通過）
+- `:core` 業務邏輯（`OneTapSwitchUseCase`、`SnapshotManager`、`LocalHistoryLogger`、`FileOperationsUseCase`）全數透過 `StoragePort` 介面運作，與底層實作完全解耦。
+- 已於 `app/` 實作 `ShizukuManager` + `IShizukuFileService`（純 Kotlin Binder IPC）+ `ShizukuFileUserService`（Shell UID 2000，覆蓋既有遊戲檔時採就地截斷寫入保留 UID/inode）並注入 `HybridStoragePort`，讓《一鍵切換》、《目標回寫》、《手勢跳轉》與《自動快照》在 Android 13～15 / 小米 HyperOS 2.0（Redmi Pad SE）可直接透過 Shizuku 操作 `Android/data`。
 
 ### 5. APK 版《神魔之塔》套件名稱識別
 - Google Play 版通常為 `com.madhead.tos.zh`；APK 獨立安裝版可能為 `com.madhead.tos.zh.ex` 或 `com.medhead.tos.zh.ex`。

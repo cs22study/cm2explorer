@@ -11,6 +11,9 @@ import android.os.StatFs
 import android.provider.DocumentsContract
 import android.provider.Settings
 import androidx.core.content.ContextCompat
+import com.cs22study.cm2explorer.core.storage.StoragePort
+import com.cs22study.cm2explorer.shizuku.ShizukuManager
+import com.cs22study.cm2explorer.shizuku.ShizukuStatus
 import java.io.File
 
 data class StorageStats(
@@ -25,6 +28,7 @@ data class DeviceDiagnostics(
     val hasStorageAccess: Boolean,
     val isAllFilesAccessGranted: Boolean,
     val isShizukuInstalled: Boolean,
+    val shizukuStatus: ShizukuStatus,
     val detectedTosPackages: List<String>,
     val directTosFilesDir: String?,
 )
@@ -69,18 +73,7 @@ object PermissionHelper {
     }
 
     fun isShizukuInstalled(context: Context): Boolean {
-        return runCatching {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                context.packageManager.getPackageInfo(
-                    "moe.shizuku.privileged.api",
-                    PackageManager.PackageInfoFlags.of(0),
-                )
-            } else {
-                @Suppress("DEPRECATION")
-                context.packageManager.getPackageInfo("moe.shizuku.privileged.api", 0)
-            }
-            true
-        }.getOrDefault(false)
+        return ShizukuManager.isShizukuInstalled(context)
     }
 
     fun buildManageAllFilesIntent(context: Context): Intent? {
@@ -121,34 +114,65 @@ object PermissionHelper {
         }.getOrDefault(emptyList())
     }
 
-    fun detectDirectTosFilesDir(context: Context): String? {
+    fun detectDirectTosFilesDir(context: Context, storage: StoragePort? = null): String? {
         return runCatching {
             val extRoot = Environment.getExternalStorageDirectory() ?: return null
-            val candidates = mutableListOf<String>()
-            detectInstalledTosPackages(context).forEach { pkg ->
-                candidates.add(File(extRoot, "Android/data/$pkg/files").absolutePath)
-            }
-            KNOWN_TOS_PACKAGES.forEach { pkg ->
-                val path = File(extRoot, "Android/data/$pkg/files").absolutePath
-                if (path !in candidates) candidates.add(path)
+            val roots = mutableListOf(extRoot.absolutePath)
+            // Support Xiaomi Dual Apps / Second Space (/storage/emulated/999) when accessible via Shizuku
+            val dualAppRoot = "/storage/emulated/999"
+            if (storage != null && runCatching { storage.isDirectory("$dualAppRoot/Android/data") }.getOrDefault(false)) {
+                roots.add(dualAppRoot)
             }
 
-            // Also scan Android/data for any folder containing tos / madhead / medhead
-            val androidData = File(extRoot, "Android/data")
-            if (androidData.exists() && androidData.isDirectory && androidData.canRead()) {
-                androidData.listFiles()?.forEach { pkgDir ->
-                    val nameLower = pkgDir.name.lowercase()
-                    if (pkgDir.isDirectory && ("tos" in nameLower || "madhead" in nameLower || "medhead" in nameLower)) {
-                        val filesPath = File(pkgDir, "files").absolutePath
-                        if (filesPath !in candidates) candidates.add(filesPath)
+            val candidates = mutableListOf<String>()
+            val installed = detectInstalledTosPackages(context)
+            for (root in roots) {
+                installed.forEach { pkg ->
+                    candidates.add("$root/Android/data/$pkg/files")
+                }
+                KNOWN_TOS_PACKAGES.forEach { pkg ->
+                    val path = "$root/Android/data/$pkg/files"
+                    if (path !in candidates) candidates.add(path)
+                }
+
+                // Also scan Android/data for any folder containing tos / madhead / medhead
+                val androidDataPath = "$root/Android/data"
+                if (storage != null) {
+                    runCatching {
+                        if (storage.isDirectory(androidDataPath)) {
+                            storage.listEntries(androidDataPath).forEach { pkgDir ->
+                                val nameLower = pkgDir.name.lowercase()
+                                if (pkgDir.isDirectory && ("tos" in nameLower || "madhead" in nameLower || "medhead" in nameLower)) {
+                                    val filesPath = "${pkgDir.path.trimEnd('/')}/files"
+                                    if (filesPath !in candidates) candidates.add(filesPath)
+                                }
+                            }
+                        }
+                    }
+                } else {
+                    val androidData = File(androidDataPath)
+                    if (androidData.exists() && androidData.isDirectory && androidData.canRead()) {
+                        androidData.listFiles()?.forEach { pkgDir ->
+                            val nameLower = pkgDir.name.lowercase()
+                            if (pkgDir.isDirectory && ("tos" in nameLower || "madhead" in nameLower || "medhead" in nameLower)) {
+                                val filesPath = File(pkgDir, "files").absolutePath
+                                if (filesPath !in candidates) candidates.add(filesPath)
+                            }
+                        }
                     }
                 }
             }
 
             for (candidate in candidates) {
-                val dir = File(candidate)
-                if (dir.exists() && dir.isDirectory && dir.canRead()) {
-                    return@runCatching dir.absolutePath
+                if (storage != null) {
+                    if (runCatching { storage.isDirectory(candidate) }.getOrDefault(false)) {
+                        return@runCatching candidate
+                    }
+                } else {
+                    val dir = File(candidate)
+                    if (dir.exists() && dir.isDirectory && dir.canRead()) {
+                        return@runCatching dir.absolutePath
+                    }
                 }
             }
             null
@@ -204,7 +228,8 @@ object PermissionHelper {
         }.getOrDefault(StorageStats(0L, 0L, 0))
     }
 
-    fun collectDiagnostics(context: Context): DeviceDiagnostics {
+    fun collectDiagnostics(context: Context, storage: StoragePort? = null): DeviceDiagnostics {
+        val shizukuStatus = ShizukuManager.getStatus(context)
         return DeviceDiagnostics(
             androidVersionLabel = "Android ${Build.VERSION.RELEASE} (API ${Build.VERSION.SDK_INT})",
             sdkInt = Build.VERSION.SDK_INT,
@@ -214,9 +239,10 @@ object PermissionHelper {
             } else {
                 hasBasicStorageAccess(context)
             },
-            isShizukuInstalled = isShizukuInstalled(context),
+            isShizukuInstalled = shizukuStatus.isInstalled,
+            shizukuStatus = shizukuStatus,
             detectedTosPackages = detectInstalledTosPackages(context),
-            directTosFilesDir = detectDirectTosFilesDir(context),
+            directTosFilesDir = detectDirectTosFilesDir(context, storage),
         )
     }
 }

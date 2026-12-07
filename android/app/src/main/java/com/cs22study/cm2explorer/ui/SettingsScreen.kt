@@ -1,5 +1,6 @@
 package com.cs22study.cm2explorer.ui
 
+import android.os.Build
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -54,6 +55,8 @@ fun SettingsScreen(
     onTestBuiltInGestures: () -> Unit,
     onDeleteCustomGesture: (String) -> Unit,
     onRequestPermission: () -> Unit,
+    onRequestShizuku: () -> Unit,
+    onOpenShizukuApp: () -> Unit,
     onOpenAboutAndUpdate: () -> Unit,
     onToggleAutoCheckUpdate: (Boolean) -> Unit,
 ) {
@@ -98,6 +101,34 @@ fun SettingsScreen(
                     }
                     Button(onClick = onPickTargetSaf, modifier = Modifier.weight(1f)) {
                         Text("SAF授權", maxLines = 1)
+                    }
+                }
+                if (diagnostics.sdkInt >= Build.VERSION_CODES.R) {
+                    Spacer(modifier = Modifier.height(6.dp))
+                    if (diagnostics.shizukuStatus.isServiceConnected) {
+                        Text(
+                            text = "✓ Shizuku 已連線，可直接「自動偵測」或「本機瀏覽」進入 Android/data",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = Cm2Colors.SuccessGreen,
+                        )
+                    } else {
+                        Text(
+                            text = "※ Android 13～15 / 小米 HyperOS 系統會封鎖 SAF 選取 Android/data，請改用 Shizuku 授權：",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = Cm2Colors.AmberGold,
+                        )
+                        Spacer(modifier = Modifier.height(4.dp))
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
+                            if (diagnostics.shizukuStatus.isInstalled && !diagnostics.shizukuStatus.isBinderAlive) {
+                                OutlinedButton(onClick = onOpenShizukuApp, modifier = Modifier.weight(1f)) {
+                                    Text("開啟 Shizuku 啟動服務", maxLines = 1)
+                                }
+                            } else if (diagnostics.shizukuStatus.isInstalled) {
+                                Button(onClick = onRequestShizuku, modifier = Modifier.weight(1f)) {
+                                    Text("向 Shizuku 請求授權 / 連線", maxLines = 1)
+                                }
+                            }
+                        }
                     }
                 }
 
@@ -200,7 +231,7 @@ fun SettingsScreen(
                 Spacer(modifier = Modifier.height(4.dp))
                 Text("系統版本：${diagnostics.androidVersionLabel}", style = MaterialTheme.typography.bodySmall)
                 Text("儲存權限：${if (diagnostics.hasStorageAccess) "✅ 已授權" else "❌ 未授權"}", style = MaterialTheme.typography.bodySmall)
-                Text("Shizuku 偵測：${if (diagnostics.isShizukuInstalled) "✅ 已安裝（Android 13+ 可配合使用）" else "未安裝（Android 10 以下免用）"}", style = MaterialTheme.typography.bodySmall)
+                Text("Shizuku 狀態：${diagnostics.shizukuStatus.summaryText}", style = MaterialTheme.typography.bodySmall)
                 Text(
                     "偵測到神魔之塔：${diagnostics.detectedTosPackages.joinToString(", ").ifBlank { "未偵測到（可手動指定目標資料夾）" }}",
                     style = MaterialTheme.typography.bodySmall,
@@ -211,10 +242,33 @@ fun SettingsScreen(
                     style = MaterialTheme.typography.bodySmall,
                     color = Cm2Colors.SuccessGreen,
                 )
-                if (!diagnostics.hasStorageAccess) {
+                if (diagnostics.sdkInt >= Build.VERSION_CODES.R && diagnostics.shizukuStatus.isInstalled) {
+                    Spacer(modifier = Modifier.height(4.dp))
+                    Text(
+                        text = "小米 HyperOS 提示：1) 開發者選項請開「無線偵錯」與「USB 偵錯（安全設定）」；2) 首次點下方請求授權後，cm2explorer 才會出現在 Shizuku「已授權應用程式」清單；3) 省電策略請設「無限制」。",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = Color.DarkGray,
+                    )
+                }
+                if (!diagnostics.hasStorageAccess || (diagnostics.sdkInt >= Build.VERSION_CODES.R && diagnostics.shizukuStatus.isInstalled && !diagnostics.shizukuStatus.isServiceConnected)) {
                     Spacer(modifier = Modifier.height(6.dp))
-                    Button(onClick = onRequestPermission) {
-                        Text("立即檢查 / 授予儲存權限")
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                        if (!diagnostics.hasStorageAccess) {
+                            Button(onClick = onRequestPermission, modifier = Modifier.weight(1f)) {
+                                Text("授予儲存權限", maxLines = 1)
+                            }
+                        }
+                        if (diagnostics.sdkInt >= Build.VERSION_CODES.R && diagnostics.shizukuStatus.isInstalled && !diagnostics.shizukuStatus.isServiceConnected) {
+                            if (!diagnostics.shizukuStatus.isBinderAlive) {
+                                OutlinedButton(onClick = onOpenShizukuApp, modifier = Modifier.weight(1f)) {
+                                    Text("開啟 Shizuku", maxLines = 1)
+                                }
+                            } else {
+                                Button(onClick = onRequestShizuku, modifier = Modifier.weight(1f)) {
+                                    Text("向 Shizuku 請求授權", maxLines = 1)
+                                }
+                            }
+                        }
                     }
                 }
             }
