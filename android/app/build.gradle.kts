@@ -12,8 +12,8 @@ android {
         applicationId = "com.cs22study.cm2explorer"
         minSdk = 21
         targetSdk = 35
-        versionCode = 7
-        versionName = "0.2.5"
+        versionCode = 8
+        versionName = "0.2.6"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
@@ -27,8 +27,26 @@ android {
         }
     }
 
+    signingConfigs {
+        create("cm2Shared") {
+            val envPath = System.getenv("CM2_KEYSTORE_PATH")
+            val customFile = if (!envPath.isNullOrBlank()) file(envPath) else null
+            val sharedFile = rootProject.file("signing/cm2explorer-shared.jks")
+            storeFile = customFile?.takeIf { it.exists() } ?: sharedFile
+            storePassword = System.getenv("CM2_KEYSTORE_PASSWORD") ?: "cm2explorer"
+            keyAlias = System.getenv("CM2_KEY_ALIAS") ?: "cm2explorer"
+            keyPassword = System.getenv("CM2_KEY_PASSWORD") ?: "cm2explorer"
+            enableV1Signing = true
+            enableV2Signing = true
+        }
+    }
+
     buildTypes {
+        debug {
+            signingConfig = signingConfigs.getByName("cm2Shared")
+        }
         release {
+            signingConfig = signingConfigs.getByName("cm2Shared")
             isMinifyEnabled = true
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),

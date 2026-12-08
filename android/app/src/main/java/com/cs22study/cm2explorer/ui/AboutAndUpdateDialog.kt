@@ -18,6 +18,7 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
@@ -41,9 +42,12 @@ fun AboutAndUpdateDialog(
     autoCheckUpdate: Boolean,
     lastCheckSummary: String,
     isChecking: Boolean,
+    isDownloadingApk: Boolean,
+    downloadProgressPercent: Int?,
     latestResult: UpdateCheckResult?,
     onToggleAutoCheck: (Boolean) -> Unit,
     onManualCheckUpdate: () -> Unit,
+    onDownloadAndInstallApk: (String) -> Unit,
     onOpenUrl: (String) -> Unit,
     onDismiss: () -> Unit,
 ) {
@@ -127,14 +131,53 @@ fun AboutAndUpdateDialog(
                                 Text(latestResult.releaseNotes, style = MaterialTheme.typography.bodySmall, maxLines = 4)
                             }
                             Spacer(modifier = Modifier.height(6.dp))
-                            Button(
-                                onClick = { onOpenUrl(latestResult.apkDownloadUrl ?: latestResult.releaseUrl) },
-                                modifier = Modifier.fillMaxWidth(),
-                            ) {
-                                Icon(Icons.Filled.SystemUpdate, contentDescription = null, modifier = Modifier.size(16.dp))
-                                Spacer(modifier = Modifier.width(6.dp))
-                                Text("前往下載新版 APK")
+                            if (isDownloadingApk) {
+                                Text(
+                                    text = if (downloadProgressPercent != null) {
+                                        "正在下載更新檔：$downloadProgressPercent%"
+                                    } else {
+                                        "正在下載更新檔..."
+                                    },
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = Cm2Colors.PrimaryBlue,
+                                )
+                                Spacer(modifier = Modifier.height(4.dp))
+                                if (downloadProgressPercent != null) {
+                                    LinearProgressIndicator(
+                                        progress = { downloadProgressPercent / 100f },
+                                        modifier = Modifier.fillMaxWidth(),
+                                    )
+                                } else {
+                                    LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                                }
+                            } else {
+                                val apkUrl = latestResult.apkDownloadUrl
+                                if (apkUrl != null) {
+                                    Button(
+                                        onClick = { onDownloadAndInstallApk(apkUrl) },
+                                        modifier = Modifier.fillMaxWidth(),
+                                    ) {
+                                        Icon(Icons.Filled.SystemUpdate, contentDescription = null, modifier = Modifier.size(16.dp))
+                                        Spacer(modifier = Modifier.width(6.dp))
+                                        Text("APP 內下載並直接安裝更新")
+                                    }
+                                    Spacer(modifier = Modifier.height(4.dp))
+                                }
+                                OutlinedButton(
+                                    onClick = { onOpenUrl(apkUrl ?: latestResult.releaseUrl) },
+                                    modifier = Modifier.fillMaxWidth(),
+                                ) {
+                                    Icon(Icons.Filled.OpenInBrowser, contentDescription = null, modifier = Modifier.size(16.dp))
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text("改用瀏覽器下載新版 APK")
+                                }
                             }
+                            Spacer(modifier = Modifier.height(4.dp))
+                            Text(
+                                text = "※ v0.2.6 起採用統一簽章，後續版本可直接覆蓋「更新」並保留設定（首次跨簽章版本需先移除舊版一次）。",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = Color.DarkGray,
+                            )
                         }
                     }
                 }

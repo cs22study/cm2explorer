@@ -1,8 +1,16 @@
 package com.cs22study.cm2explorer.data
 
+import android.content.Context
+import android.content.Intent
+import android.net.Uri
+import android.os.Build
+import android.provider.Settings
+import androidx.core.content.FileProvider
 import com.cs22study.cm2explorer.BuildConfig
 import com.cs22study.cm2explorer.core.update.VersionComparator
 import org.json.JSONObject
+import java.io.File
+import java.io.FileOutputStream
 import java.net.HttpURLConnection
 import java.net.URL
 
@@ -88,6 +96,134 @@ object AppUpdateChecker {
             UpdateCheckResult.Error(ex.message ?: ex.javaClass.simpleName)
         } finally {
             conn?.disconnect()
+        }
+    }
+
+    fun downloadApk(
+        context: Context,
+        apkUrl: String,
+        onProgress: (Int?) -> Unit,
+    ): Result<File> {
+        return runCatching {
+            require(VersionComparator.isTrustedUpdateUrl(apkUrl)) {
+                "非信任的 APK 下載來源：$apkUrl"
+            }
+
+            var currentUrl = apkUrl
+            var conn: HttpURLConnection? = null
+            try {
+                for (hop in 0..5) {
+                    val c = (URL(currentUrl).openConnection() as HttpURLConnection).apply {
+                        requestMethod = "GET"
+                        instanceFollowRedirects = false
+                        connectTimeout = 15000
+                        readTimeout = 30000
+                        setRequestProperty("User-Agent", "cm2explorer/${BuildConfig.VERSION_NAME}")
+                    }
+                    val code = c.responseCode
+                    if (code in 300..399) {
+                        val location = c.getHeaderField("Location")
+                            ?: error("下載重新導向缺少 Location 標頭")
+                        c.disconnect()
+                        require(VersionComparator.isTrustedUpdateUrl(location)) {
+                            "重新導向至非信任網址：$location"
+                        }
+                        currentUrl = location
+                        continue
+                    }
+                    conn = c
+                    break
+                }
+
+                val activeConn = conn ?: error("下載重新導向次數過多")
+                val code = activeConn.responseCode
+                check(code in 200..299) { "下載失敗（HTTP $code）" }
+
+                val baseCache = if (Build.VERSION.SDK_INT < Build.VERSION_CODES.N) {
+                    context.externalCacheDir ?: context.cacheDir
+                } else {
+                    context.cacheDir
+                }
+                val updatesDir = File(baseCache, "updates").apply { mkdirs() }
+                updatesDir.listFiles()?.forEach { old ->
+                    if (old.isFile) old.delete()
+                }
+
+                val tmpFile = File(updatesDir, "cm2explorer-update.apk.tmp")
+                val finalFile = File(updatesDir, "cm2explorer-update.apk")
+                val totalBytes = activeConn.contentLength.toLong()
+                var downloaded = 0L
+                var lastPct = -1
+
+                activeConn.inputStream.use { input ->
+                    FileOutputStream(tmpFile).use { output ->
+                        val buffer = ByteArray(16384)
+                        while (true) {
+                            val read = input.read(buffer)
+                            if (read <= 0) break
+                            output.write(buffer, 0, read)
+                            downloaded += read
+                            if (totalBytes > 0L) {
+                                val pct = ((downloaded * 100L) / totalBytes).toInt().coerceIn(0, 100)
+                                if (pct != lastPct) {
+                                    lastPct = pct
+                                    onProgress(pct)
+                                }
+                            } else if (lastPct == -1) {
+                                lastPct = 0
+                                onProgress(null)
+                            }
+                        }
+                        output.fd.sync()
+                    }
+                }
+
+                check(tmpFile.length() > 1024L) { "下載檔案異常過小" }
+                val magic = tmpFile.inputStream().use { ins ->
+                    val hdr = ByteArray(2)
+                    if (ins.read(hdr) == 2) hdr else ByteArray(0)
+                }
+                check(magic.size == 2 && magic[0] == 0x50.toByte() && magic[1] == 0x4B.toByte()) {
+                    "下載內容不是有效的 APK 安裝檔"
+                }
+
+                if (finalFile.exists()) finalFile.delete()
+                check(tmpFile.renameTo(finalFile)) { "無法儲存更新檔" }
+                finalFile
+            } finally {
+                conn?.disconnect()
+            }
+        }
+    }
+
+    fun canInstallPackages(context: Context): Boolean {
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            runCatching { context.packageManager.canRequestPackageInstalls() }.getOrDefault(false)
+        } else {
+            true
+        }
+    }
+
+    fun buildUnknownSourcesIntent(context: Context): Intent {
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            Intent(
+                Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                Uri.parse("package:${context.packageName}"),
+            )
+        } else {
+            Intent(Settings.ACTION_SECURITY_SETTINGS)
+        }
+    }
+
+    fun buildInstallApkIntent(context: Context, apkFile: File): Intent {
+        val uri = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+            FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", apkFile)
+        } else {
+            Uri.fromFile(apkFile)
+        }
+        return Intent(Intent.ACTION_VIEW).apply {
+            setDataAndType(uri, "application/vnd.android.package-archive")
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_GRANT_READ_URI_PERMISSION)
         }
     }
 }

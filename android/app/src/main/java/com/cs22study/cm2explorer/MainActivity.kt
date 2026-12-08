@@ -165,6 +165,9 @@ private fun Cm2ExplorerApp() {
     var markdownText by remember { mutableStateOf("") }
     var showAboutDialog by remember { mutableStateOf(false) }
     var isCheckingUpdate by remember { mutableStateOf(false) }
+    var isDownloadingApk by remember { mutableStateOf(false) }
+    var downloadProgressPercent by remember { mutableStateOf<Int?>(null) }
+    var pendingInstallApk by remember { mutableStateOf<File?>(null) }
     var latestUpdateResult by remember { mutableStateOf<UpdateCheckResult?>(null) }
 
     // Classic File Explorer State
@@ -348,6 +351,58 @@ private fun Cm2ExplorerApp() {
             settings = prefsRepo.loadSettings()
             showToast("已授權 SAF 目標資料夾：${PathSanitizer.extractDisplayName(uri.toString())}")
             reloadAllData()
+        }
+    }
+
+    val unknownSourcesLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.StartActivityForResult(),
+    ) {
+        val pending = pendingInstallApk
+        if (pending != null && pending.exists() && AppUpdateChecker.canInstallPackages(context)) {
+            pendingInstallApk = null
+            runCatching {
+                context.startActivity(AppUpdateChecker.buildInstallApkIntent(context, pending))
+            }.onFailure { ex ->
+                showToast("啟動安裝程式失敗：${ex.message ?: ex.javaClass.simpleName}")
+            }
+        }
+    }
+
+    fun launchApkInstaller(apkFile: File) {
+        if (!AppUpdateChecker.canInstallPackages(context)) {
+            pendingInstallApk = apkFile
+            showToast("請先允許 cm2explorer「安裝未知應用程式」，授權後將自動安裝")
+            runCatching {
+                unknownSourcesLauncher.launch(AppUpdateChecker.buildUnknownSourcesIntent(context))
+            }.onFailure { ex ->
+                showToast("無法開啟安裝權限設定：${ex.message ?: ex.javaClass.simpleName}")
+            }
+            return
+        }
+        runCatching {
+            context.startActivity(AppUpdateChecker.buildInstallApkIntent(context, apkFile))
+        }.onFailure { ex ->
+            showToast("啟動安裝程式失敗：${ex.message ?: ex.javaClass.simpleName}")
+        }
+    }
+
+    fun downloadAndInstallApk(apkUrl: String) {
+        if (isDownloadingApk) return
+        isDownloadingApk = true
+        downloadProgressPercent = 0
+        ioExecutor.execute {
+            val result = AppUpdateChecker.downloadApk(context, apkUrl) { pct ->
+                mainHandler.post { downloadProgressPercent = pct }
+            }
+            mainHandler.post {
+                isDownloadingApk = false
+                downloadProgressPercent = null
+                result.onSuccess { apkFile ->
+                    launchApkInstaller(apkFile)
+                }.onFailure { ex ->
+                    showToast("下載失敗：${ex.message ?: ex.javaClass.simpleName}")
+                }
+            }
         }
     }
 
@@ -969,12 +1024,15 @@ private fun Cm2ExplorerApp() {
             autoCheckUpdate = settings.autoCheckUpdateOnLaunch,
             lastCheckSummary = settings.lastUpdateCheckSummary,
             isChecking = isCheckingUpdate,
+            isDownloadingApk = isDownloadingApk,
+            downloadProgressPercent = downloadProgressPercent,
             latestResult = latestUpdateResult,
             onToggleAutoCheck = { enabled ->
                 prefsRepo.updateFlags(autoCheckUpdate = enabled)
                 settings = prefsRepo.loadSettings()
             },
             onManualCheckUpdate = { runUpdateCheck(manual = true) },
+            onDownloadAndInstallApk = { apkUrl -> downloadAndInstallApk(apkUrl) },
             onOpenUrl = { rawUrl ->
                 if (!VersionComparator.isTrustedUpdateUrl(rawUrl)) {
                     showToast("已阻擋非信任的外部網址")
