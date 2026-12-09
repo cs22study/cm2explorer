@@ -18,4 +18,4 @@ cd android
 ./gradlew :core:test :app:assembleDebug
 ```
 
-設計與規格文件詳見 `docs/` 目錄。
+設計與交接文件詳見 `docs/` 目錄（含開發者架構/交接工作日誌 `01`～`06`，以及一般使用者圖文操作手冊 `cm2explorer_一般使用者操作手冊.docx` / `.pdf`）。
