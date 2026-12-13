@@ -93,6 +93,52 @@ class FileOperationsUseCase(
         return targetPath
     }
 
+    fun directDeleteEntry(parentLocation: String, entry: FileEntry) {
+        val safeParent = PathSanitizer.requireSafeLocation(parentLocation)
+        val safeName = PathSanitizer.requireSafeFileName(entry.name)
+        val safeTarget = PathSanitizer.requireSafeLocation(entry.path)
+        require(!PathSanitizer.isProtectedGameAssetDir(safeName)) {
+            "受保護的遊戲資料夾不可直接刪除：$safeName"
+        }
+        val startMs = System.currentTimeMillis()
+        try {
+            storage.deleteRecursively(safeTarget)
+            val duration = (System.currentTimeMillis() - startMs).coerceAtLeast(0L)
+            logger.append(
+                SwitchLogEntry(
+                    timestamp = logger.newTimestamp(),
+                    action = LogAction.DIRECT_DELETE,
+                    accountName = PathSanitizer.extractDisplayName(safeParent),
+                    sourceDir = safeParent,
+                    targetDir = safeTarget,
+                    files = listOf(safeName),
+                    sha256Summary = "permanent_delete",
+                    snapshotPath = "",
+                    status = LogStatus.SUCCESS,
+                    durationMs = duration,
+                ),
+            )
+        } catch (ex: Exception) {
+            val duration = (System.currentTimeMillis() - startMs).coerceAtLeast(0L)
+            logger.append(
+                SwitchLogEntry(
+                    timestamp = logger.newTimestamp(),
+                    action = LogAction.DIRECT_DELETE,
+                    accountName = PathSanitizer.extractDisplayName(safeParent),
+                    sourceDir = safeParent,
+                    targetDir = safeTarget,
+                    files = listOf(safeName),
+                    sha256Summary = "",
+                    snapshotPath = "",
+                    status = LogStatus.FAILED,
+                    durationMs = duration,
+                    message = ex.message ?: "直接刪除失敗",
+                ),
+            )
+            throw ex
+        }
+    }
+
     fun pasteClipboard(
         payload: ClipboardPayload,
         targetDir: String,

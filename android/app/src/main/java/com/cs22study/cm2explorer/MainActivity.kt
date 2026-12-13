@@ -21,8 +21,11 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
+import androidx.core.content.FileProvider
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Bolt
 import androidx.compose.material.icons.filled.Folder
@@ -101,6 +104,8 @@ import com.cs22study.cm2explorer.ui.GesturePadOverlay
 import com.cs22study.cm2explorer.ui.LogsAndBackupScreen
 import com.cs22study.cm2explorer.ui.QuickSwitchScreen
 import com.cs22study.cm2explorer.ui.SettingsScreen
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import java.io.File
 import java.util.concurrent.Executors
@@ -155,7 +160,9 @@ private fun Cm2ExplorerApp() {
         GestureRecognizer(customTemplates = customGestures.map { it.template })
     }
 
-    var currentMainTab by remember { mutableIntStateOf(0) }
+    val pagerState = rememberPagerState(initialPage = 0, pageCount = { 4 })
+    var isCenterDotGestureActive by remember { mutableStateOf(false) }
+    var pendingAutoLaunchJob by remember { mutableStateOf<Job?>(null) }
     var accounts by remember { mutableStateOf<List<AccountFolderStatus>>(emptyList()) }
     var targetSummary by remember { mutableStateOf(TargetFilesSummary(false, emptyList(), 0L, 0L)) }
     var activeAccountName by remember { mutableStateOf<String?>(null) }
@@ -252,6 +259,19 @@ private fun Cm2ExplorerApp() {
         sortAscending,
     ) {
         reloadAllData()
+    }
+
+    LaunchedEffect(pagerState.currentPage) {
+        isCenterDotGestureActive = false
+        if (pagerState.currentPage == 2) {
+            reloadAllData()
+        }
+    }
+
+    fun switchMainTab(page: Int) {
+        scope.launch {
+            pagerState.animateScrollToPage(page.coerceIn(0, 3))
+        }
     }
 
     fun runUpdateCheck(manual: Boolean) {
@@ -386,6 +406,51 @@ private fun Cm2ExplorerApp() {
         }
     }
 
+    fun installSelectedApk(entry: FileEntry) {
+        selectedPaths = emptySet()
+        val isDirectLocal = !PathSanitizer.isSafContentUri(entry.path) &&
+            !storage.isRestrictedScopedPath(entry.path)
+        if (isDirectLocal) {
+            val directFile = File(entry.path)
+            if (directFile.exists() && directFile.isFile) {
+                val canProvideDirectly = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+                    runCatching {
+                        FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", directFile)
+                    }.isSuccess
+                } else {
+                    true
+                }
+                if (canProvideDirectly) {
+                    launchApkInstaller(directFile)
+                    return
+                }
+            }
+        }
+
+        showToast("正在準備安裝 ${entry.name}...")
+        ioExecutor.execute {
+            val stagedResult = runCatching {
+                val baseCache = if (Build.VERSION.SDK_INT < Build.VERSION_CODES.N) {
+                    context.externalCacheDir ?: context.cacheDir
+                } else {
+                    context.cacheDir
+                }
+                val updatesDir = File(baseCache, "updates").apply { mkdirs() }
+                val stagedFile = File(updatesDir, "selected_install.apk")
+                if (stagedFile.exists()) stagedFile.delete()
+                storage.copyAtomic(entry.path, stagedFile.absolutePath)
+                stagedFile
+            }
+            mainHandler.post {
+                stagedResult.onSuccess { stagedFile ->
+                    launchApkInstaller(stagedFile)
+                }.onFailure { ex ->
+                    showToast("準備 APK 安裝失敗：${ex.message ?: ex.javaClass.simpleName}")
+                }
+            }
+        }
+    }
+
     fun downloadAndInstallApk(apkUrl: String) {
         if (isDownloadingApk) return
         isDownloadingApk = true
@@ -477,7 +542,7 @@ private fun Cm2ExplorerApp() {
                 showGesturePad = false
                 when (match.gesture) {
                     BuiltInGesture.HORIZONTAL_LINE -> {
-                        currentMainTab = 1
+                        switchMainTab(1)
                         activeExplorerTabIndex = 0
                         navigateExplorerTab(settings.sourceParentDir, 0)
                         showPastePromptBanner = false
@@ -488,7 +553,7 @@ private fun Cm2ExplorerApp() {
                             showToast("尚未設定目標 files 資料夾，請先至設定頁指定")
                             return
                         }
-                        currentMainTab = 1
+                        switchMainTab(1)
                         val targetTabIndex = explorerTabs.indexOfFirst { it.id == "tab2" }.let {
                             if (it >= 0) it else {
                                 explorerTabs = explorerTabs + ExplorerTab("tab2", "目標files", settings.targetFilesDir)
@@ -508,7 +573,7 @@ private fun Cm2ExplorerApp() {
                 showGesturePad = false
                 val binding = customGestures.firstOrNull { it.template.id == match.template.id }
                 if (binding != null) {
-                    currentMainTab = 1
+                    switchMainTab(1)
                     navigateExplorerTab(binding.targetPath)
                     showToast("手勢「${binding.template.label}」➔ 已跳轉")
                 }
@@ -568,29 +633,29 @@ private fun Cm2ExplorerApp() {
         bottomBar = {
             NavigationBar {
                 NavigationBarItem(
-                    selected = currentMainTab == 0,
-                    onClick = { currentMainTab = 0 },
+                    selected = pagerState.currentPage == 0,
+                    onClick = { switchMainTab(0) },
                     icon = { Icon(Icons.Filled.Bolt, contentDescription = null) },
                     label = { Text("一鍵切換") },
                 )
                 NavigationBarItem(
-                    selected = currentMainTab == 1,
-                    onClick = { currentMainTab = 1 },
+                    selected = pagerState.currentPage == 1,
+                    onClick = { switchMainTab(1) },
                     icon = { Icon(Icons.Filled.Folder, contentDescription = null) },
                     label = { Text("檔案管理") },
                 )
                 NavigationBarItem(
-                    selected = currentMainTab == 2,
+                    selected = pagerState.currentPage == 2,
                     onClick = {
-                        currentMainTab = 2
+                        switchMainTab(2)
                         reloadAllData()
                     },
                     icon = { Icon(Icons.Filled.History, contentDescription = null) },
                     label = { Text("紀錄備份") },
                 )
                 NavigationBarItem(
-                    selected = currentMainTab == 3,
-                    onClick = { currentMainTab = 3 },
+                    selected = pagerState.currentPage == 3,
+                    onClick = { switchMainTab(3) },
                     icon = { Icon(Icons.Filled.Settings, contentDescription = null) },
                     label = { Text("設定") },
                 )
@@ -602,52 +667,70 @@ private fun Cm2ExplorerApp() {
                 .fillMaxSize()
                 .padding(innerPadding),
         ) {
-            when (currentMainTab) {
-                0 -> QuickSwitchScreen(
-                    settings = settings,
-                    hasStoragePermission = diagnostics.hasStorageAccess,
-                    shizukuStatus = diagnostics.shizukuStatus,
-                    storageStats = storageStats,
-                    accounts = accounts,
-                    targetSummary = targetSummary,
-                    activeAccountName = activeAccountName,
-                    hasLatestSnapshot = snapshots.isNotEmpty(),
-                    onRequestPermission = { requestStoragePermission() },
-                    onRequestShizuku = { requestShizukuPermission() },
-                    onPickSourceParent = { pickerPurpose = PickerPurpose.SOURCE_PARENT },
-                    onPickTargetDir = { pickerPurpose = PickerPurpose.TARGET_FILES },
-                    onRefresh = { reloadAllData() },
-                    onSwitchAccount = { account ->
-                        ioExecutor.execute {
-                            val attempt = runCatching {
-                                switchUseCase.switchAccount(
-                                    accountFolderPath = account.folderPath,
-                                    targetFilesDir = settings.targetFilesDir,
-                                    snapshotRoot = snapshotRoot,
-                                    requiredFiles = settings.requiredFiles,
-                                    createSnapshot = settings.autoSnapshotBeforeOverwrite,
-                                )
-                            }
-                            mainHandler.post {
-                                reloadAllData()
-                                attempt.onSuccess { res ->
-                                    if (res.success) {
-                                        showToast("已切換至「${res.accountName}」(${res.durationMs}ms)")
-                                        if (settings.autoLaunchGameAfterSwitch) {
-                                            if (!PermissionHelper.launchTowerOfSaviors(context)) {
-                                                showToast("未偵測到神魔之塔 APP，請手動開啟")
+            HorizontalPager(
+                state = pagerState,
+                userScrollEnabled = !isCenterDotGestureActive,
+                modifier = Modifier.fillMaxSize(),
+            ) { page ->
+                when (page) {
+                    0 -> QuickSwitchScreen(
+                        settings = settings,
+                        hasStoragePermission = diagnostics.hasStorageAccess,
+                        shizukuStatus = diagnostics.shizukuStatus,
+                        storageStats = storageStats,
+                        accounts = accounts,
+                        targetSummary = targetSummary,
+                        activeAccountName = activeAccountName,
+                        hasLatestSnapshot = snapshots.isNotEmpty(),
+                        onRequestPermission = { requestStoragePermission() },
+                        onRequestShizuku = { requestShizukuPermission() },
+                        onPickSourceParent = { pickerPurpose = PickerPurpose.SOURCE_PARENT },
+                        onPickTargetDir = { pickerPurpose = PickerPurpose.TARGET_FILES },
+                        onRefresh = { reloadAllData() },
+                        onSwitchAccount = { account ->
+                            pendingAutoLaunchJob?.cancel()
+                            ioExecutor.execute {
+                                val attempt = runCatching {
+                                    switchUseCase.switchAccount(
+                                        accountFolderPath = account.folderPath,
+                                        targetFilesDir = settings.targetFilesDir,
+                                        snapshotRoot = snapshotRoot,
+                                        requiredFiles = settings.requiredFiles,
+                                        createSnapshot = settings.autoSnapshotBeforeOverwrite,
+                                    )
+                                }
+                                mainHandler.post {
+                                    attempt.onSuccess { res ->
+                                        if (res.success) {
+                                            // Immediately reflect the active green badge & header before async disk reload
+                                            activeAccountName = res.accountName
+                                            accounts = accounts.map {
+                                                it.copy(isActive = it.folderName == res.accountName)
                                             }
+                                            reloadAllData()
+                                            if (settings.autoLaunchGameAfterSwitch) {
+                                                showToast("已切換至「${res.accountName}」(${res.durationMs}ms)，1秒後自動開啟神魔之塔...")
+                                                pendingAutoLaunchJob = scope.launch {
+                                                    delay(1200L)
+                                                    if (!PermissionHelper.launchTowerOfSaviors(context)) {
+                                                        showToast("未偵測到神魔之塔 APP，請手動開啟")
+                                                    }
+                                                }
+                                            } else {
+                                                showToast("已切換至「${res.accountName}」(${res.durationMs}ms)")
+                                            }
+                                        } else {
+                                            reloadAllData()
+                                            val rb = if (res.rolledBack) "（已自動回滾原檔案）" else ""
+                                            showToast("切換失敗$rb：${res.errorMessage ?: "未知錯誤"}")
                                         }
-                                    } else {
-                                        val rb = if (res.rolledBack) "（已自動回滾原檔案）" else ""
-                                        showToast("切換失敗$rb：${res.errorMessage ?: "未知錯誤"}")
+                                    }.onFailure { ex ->
+                                        reloadAllData()
+                                        showToast("切換異常：${ex.message ?: ex.javaClass.simpleName}")
                                     }
-                                }.onFailure { ex ->
-                                    showToast("切換異常：${ex.message ?: ex.javaClass.simpleName}")
                                 }
                             }
-                        }
-                    },
+                        },
                     onBackupTargetToAccount = { account ->
                         ioExecutor.execute {
                             val attempt = runCatching {
@@ -727,6 +810,7 @@ private fun Cm2ExplorerApp() {
                     sortAscending = sortAscending,
                     isGridView = isGridView,
                     showPastePromptBanner = showPastePromptBanner,
+                    recognizer = gestureRecognizer,
                     onSelectTab = { idx ->
                         activeExplorerTabIndex = idx
                         selectedPaths = emptySet()
@@ -808,6 +892,29 @@ private fun Cm2ExplorerApp() {
                             }
                         }
                     },
+                    onDirectDeleteSelected = {
+                        val cur = explorerTabs.getOrNull(activeExplorerTabIndex)?.path ?: return@FileExplorerScreen
+                        val chosen = explorerEntries.filter { it.path in selectedPaths }
+                        ioExecutor.execute {
+                            var okCount = 0
+                            var errMsg: String? = null
+                            for (item in chosen) {
+                                runCatching {
+                                    fileOps.directDeleteEntry(cur, item)
+                                }.onSuccess { okCount++ }.onFailure { errMsg = it.message }
+                            }
+                            mainHandler.post {
+                                selectedPaths = emptySet()
+                                reloadAllData()
+                                if (errMsg != null) {
+                                    showToast("部分直接刪除失敗：$errMsg")
+                                } else {
+                                    showToast("已永久直接刪除 $okCount 個項目並釋放空間")
+                                }
+                            }
+                        }
+                    },
+                    onInstallApk = { apkEntry -> installSelectedApk(apkEntry) },
                     onRenameEntry = { entry, newName ->
                         val cur = explorerTabs.getOrNull(activeExplorerTabIndex)?.path ?: return@FileExplorerScreen
                         ioExecutor.execute {
@@ -866,6 +973,9 @@ private fun Cm2ExplorerApp() {
                     },
                     onDismissPastePrompt = { showPastePromptBanner = false },
                     onOpenGesturePad = { showGesturePad = true },
+                    onGestureMatched = { handleGestureMatched(it) },
+                    onGestureUnrecognized = { showToast("未辨識出有效手勢，可從中間圓點畫「一」或「O」") },
+                    onCenterDotGestureActiveChanged = { active -> isCenterDotGestureActive = active },
                 )
 
                 2 -> LogsAndBackupScreen(
@@ -970,6 +1080,7 @@ private fun Cm2ExplorerApp() {
                         settings = prefsRepo.loadSettings()
                     },
                 )
+                }
             }
         }
     }

@@ -13,6 +13,7 @@ enum class LogAction {
     RESTORE_SNAPSHOT,
     MANUAL_COPY_PASTE,
     SOFT_DELETE,
+    DIRECT_DELETE,
 }
 
 enum class LogStatus {

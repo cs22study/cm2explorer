@@ -106,4 +106,30 @@ class FileOperationsUseCaseTest {
             ops.renameEntry(filesDir.toString(), entry, "il2cpp_bak")
         }
     }
+
+    @Test
+    fun `directDeleteEntry permanently removes file and logs DIRECT_DELETE while protecting game assets`() {
+        val workDir = tempDir.resolve("work")
+        val il2cppDir = workDir.resolve("il2cpp")
+        Files.createDirectories(il2cppDir)
+        val tempApk = workDir.resolve("test_release.apk")
+        Files.writeString(tempApk, "APK_BYTES")
+
+        val storage = LocalFileStoragePort()
+        val logger = LocalHistoryLogger(storage, tempDir.resolve("logs").toString())
+        val ops = FileOperationsUseCase(storage, SnapshotManager(storage), logger)
+
+        val entries = ops.listAndSort(workDir.toString())
+        val apkEntry = entries.first { it.name == "test_release.apk" }
+        val protectedEntry = entries.first { it.name == "il2cpp" }
+
+        ops.directDeleteEntry(workDir.toString(), apkEntry)
+        assertFalse(Files.exists(tempApk))
+        assertEquals(LogAction.DIRECT_DELETE, logger.readRecentLogs().first().action)
+
+        assertThrows(IllegalArgumentException::class.java) {
+            ops.directDeleteEntry(workDir.toString(), protectedEntry)
+        }
+        assertTrue(Files.exists(il2cppDir))
+    }
 }

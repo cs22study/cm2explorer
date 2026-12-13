@@ -2,26 +2,36 @@ package com.cs22study.cm2explorer.ui
 
 import android.os.Build
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.LazyGridState
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Undo
+import androidx.compose.material.icons.filled.AccessTime
 import androidx.compose.material.icons.filled.Backup
 import androidx.compose.material.icons.filled.Bolt
 import androidx.compose.material.icons.filled.CheckCircle
@@ -45,22 +55,36 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.cs22study.cm2explorer.core.security.PathSanitizer
 import com.cs22study.cm2explorer.core.switcher.AccountFolderStatus
 import com.cs22study.cm2explorer.core.switcher.TargetFilesSummary
+import com.cs22study.cm2explorer.core.time.TaipeiClockHelper
+import com.cs22study.cm2explorer.core.time.TaipeiTimeTier
 import com.cs22study.cm2explorer.data.AppSettings
 import com.cs22study.cm2explorer.data.StorageStats
 import com.cs22study.cm2explorer.shizuku.ShizukuStatus
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlin.math.roundToInt
 
 @Composable
 fun QuickSwitchScreen(
@@ -85,6 +109,16 @@ fun QuickSwitchScreen(
     var searchQuery by remember { mutableStateOf("") }
     var pendingConfirmAccount by remember { mutableStateOf<AccountFolderStatus?>(null) }
     var showWriteBackDialog by remember { mutableStateOf(false) }
+    var clockSnapshot by remember { mutableStateOf(TaipeiClockHelper.snapshot()) }
+    val gridState = rememberLazyGridState()
+
+    LaunchedEffect(Unit) {
+        while (true) {
+            clockSnapshot = TaipeiClockHelper.snapshot()
+            val millisUntilNextSecond = (1000L - (System.currentTimeMillis() % 1000L)).coerceIn(100L, 1000L)
+            delay(millisUntilNextSecond)
+        }
+    }
 
     val filteredAccounts = remember(accounts, searchQuery) {
         val q = searchQuery.trim().lowercase()
@@ -100,6 +134,13 @@ fun QuickSwitchScreen(
             .fillMaxSize()
             .padding(horizontal = 12.dp, vertical = 8.dp),
     ) {
+        // (1) Taipei 24-hour Clock Banner at the very top
+        TaipeiClockBanner(
+            formattedTime = clockSnapshot.formattedTime,
+            tier = clockSnapshot.tier,
+        )
+        Spacer(modifier = Modifier.height(8.dp))
+
         val needsShizukuForTarget = Build.VERSION.SDK_INT >= Build.VERSION_CODES.R &&
             shizukuStatus.isInstalled &&
             !shizukuStatus.isServiceConnected &&
@@ -219,36 +260,56 @@ fun QuickSwitchScreen(
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
                 ) {
                     OutlinedButton(
                         onClick = onRestoreLatestSnapshot,
                         enabled = hasLatestSnapshot,
-                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp),
-                        modifier = Modifier.weight(1f),
+                        contentPadding = PaddingValues(horizontal = 4.dp, vertical = 4.dp),
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(48.dp),
                     ) {
-                        Icon(Icons.AutoMirrored.Filled.Undo, contentDescription = null, modifier = Modifier.size(16.dp))
-                        Spacer(modifier = Modifier.width(3.dp))
-                        Text("還原快照", style = MaterialTheme.typography.labelMedium, maxLines = 1)
+                        Column(
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.Center,
+                        ) {
+                            Icon(Icons.AutoMirrored.Filled.Undo, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Text("還原快照", fontSize = 11.sp, maxLines = 1, softWrap = false)
+                        }
                     }
                     Button(
                         onClick = { showWriteBackDialog = true },
                         enabled = settings.targetFilesDir.isNotBlank() && accounts.isNotEmpty() && targetSummary.existsAll,
                         colors = ButtonDefaults.buttonColors(containerColor = Cm2Colors.PrimaryBlue),
-                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp),
-                        modifier = Modifier.weight(1.3f),
+                        contentPadding = PaddingValues(horizontal = 4.dp, vertical = 4.dp),
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(48.dp),
                     ) {
-                        Icon(Icons.Filled.Backup, contentDescription = null, modifier = Modifier.size(16.dp))
-                        Spacer(modifier = Modifier.width(4.dp))
-                        Text("目標回寫母資料", style = MaterialTheme.typography.labelMedium, maxLines = 1)
+                        Column(
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.Center,
+                        ) {
+                            Icon(Icons.Filled.Backup, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Text("目標回寫母資料", fontSize = 11.sp, maxLines = 1, softWrap = false)
+                        }
                     }
                     Button(
                         onClick = onLaunchGame,
                         colors = ButtonDefaults.buttonColors(containerColor = Cm2Colors.AccentTeal),
-                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                        contentPadding = PaddingValues(horizontal = 4.dp, vertical = 4.dp),
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(58.dp),
                     ) {
-                        Icon(Icons.Filled.PlayArrow, contentDescription = null, modifier = Modifier.size(16.dp))
-                        Spacer(modifier = Modifier.width(2.dp))
-                        Text("開遊戲", style = MaterialTheme.typography.labelMedium, maxLines = 1)
+                        Column(
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.Center,
+                        ) {
+                            Icon(Icons.Filled.PlayArrow, contentDescription = null, modifier = Modifier.size(20.dp))
+                            Text("開遊戲", fontSize = 13.sp, fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false)
+                        }
                     }
                 }
             }
@@ -343,22 +404,42 @@ fun QuickSwitchScreen(
                 }
             }
         } else {
-            LazyVerticalGrid(
-                columns = GridCells.Adaptive(minSize = 155.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
-                modifier = Modifier.fillMaxSize(),
+            val isScrollable by remember {
+                derivedStateOf { gridState.canScrollForward || gridState.canScrollBackward }
+            }
+            Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxWidth(),
             ) {
-                items(filteredAccounts, key = { it.folderPath }) { account ->
-                    AccountGridCard(
-                        account = account,
-                        onClick = {
-                            if (settings.confirmBeforeQuickSwitch) {
-                                pendingConfirmAccount = account
-                            } else {
-                                onSwitchAccount(account)
-                            }
-                        },
+                LazyVerticalGrid(
+                    state = gridState,
+                    columns = GridCells.Adaptive(minSize = 155.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                    contentPadding = PaddingValues(end = if (isScrollable) 16.dp else 0.dp, bottom = 6.dp),
+                    modifier = Modifier.fillMaxSize(),
+                ) {
+                    items(filteredAccounts, key = { it.folderPath }) { account ->
+                        AccountGridCard(
+                            account = account,
+                            onClick = {
+                                if (settings.confirmBeforeQuickSwitch) {
+                                    pendingConfirmAccount = account
+                                } else {
+                                    onSwitchAccount(account)
+                                }
+                            },
+                        )
+                    }
+                }
+                if (isScrollable) {
+                    VerticalLazyGridScrollbar(
+                        gridState = gridState,
+                        modifier = Modifier
+                            .align(Alignment.CenterEnd)
+                            .fillMaxHeight()
+                            .padding(vertical = 2.dp),
                     )
                 }
             }
@@ -619,6 +700,151 @@ private fun AccountGridCard(
                 color = if (account.isReady) Color.Gray else Cm2Colors.DangerRed,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
+            )
+        }
+    }
+}
+
+@Composable
+private fun TaipeiClockBanner(
+    formattedTime: String,
+    tier: TaipeiTimeTier,
+) {
+    val timeColor = when (tier) {
+        TaipeiTimeTier.NORMAL_YELLOW -> Color(0xFFFFEB3B)
+        TaipeiTimeTier.WARNING_ORANGE -> Color(0xFFFF9800)
+        TaipeiTimeTier.URGENT_RED -> Color(0xFFFF5252)
+    }
+    val statusHint = when (tier) {
+        TaipeiTimeTier.NORMAL_YELLOW -> "24H"
+        TaipeiTimeTier.WARNING_ORANGE -> "22時警示"
+        TaipeiTimeTier.URGENT_RED -> "23時即將換日"
+    }
+
+    Surface(
+        color = Color(0xFF102A43),
+        shape = RoundedCornerShape(10.dp),
+        border = BorderStroke(1.dp, timeColor.copy(alpha = 0.55f)),
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 12.dp, vertical = 7.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Icon(
+                    imageVector = Icons.Filled.AccessTime,
+                    contentDescription = null,
+                    tint = timeColor,
+                    modifier = Modifier.size(18.dp),
+                )
+                Spacer(modifier = Modifier.width(6.dp))
+                Text(
+                    text = "台北時間",
+                    style = MaterialTheme.typography.titleSmall,
+                    color = Color.White,
+                    fontWeight = FontWeight.SemiBold,
+                )
+                Spacer(modifier = Modifier.width(6.dp))
+                Surface(
+                    color = timeColor.copy(alpha = 0.16f),
+                    shape = RoundedCornerShape(4.dp),
+                ) {
+                    Text(
+                        text = statusHint,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = timeColor,
+                        fontWeight = FontWeight.Bold,
+                        modifier = Modifier.padding(horizontal = 5.dp, vertical = 2.dp),
+                    )
+                }
+            }
+            Text(
+                text = formattedTime,
+                color = timeColor,
+                fontSize = 23.sp,
+                fontWeight = FontWeight.ExtraBold,
+                fontFamily = FontFamily.Monospace,
+                style = TextStyle(fontFeatureSettings = "tnum"),
+                maxLines = 1,
+            )
+        }
+    }
+}
+
+@Composable
+private fun VerticalLazyGridScrollbar(
+    gridState: LazyGridState,
+    modifier: Modifier = Modifier,
+) {
+    val coroutineScope = rememberCoroutineScope()
+    val density = LocalDensity.current
+    val minThumbPx = with(density) { 36.dp.toPx() }
+
+    BoxWithConstraints(
+        modifier = modifier.width(14.dp),
+    ) {
+        val trackHeightPx = constraints.maxHeight.toFloat().coerceAtLeast(1f)
+        val layoutInfo = gridState.layoutInfo
+        val totalItems = layoutInfo.totalItemsCount
+        val visibleItems = layoutInfo.visibleItemsInfo
+
+        if (totalItems <= 0 || visibleItems.isEmpty()) return@BoxWithConstraints
+
+        val firstItem = visibleItems.first()
+        val columnsCount = visibleItems.count { it.row == firstItem.row }.coerceAtLeast(1)
+        val totalRows = ((totalItems + columnsCount - 1) / columnsCount).coerceAtLeast(1)
+        val avgItemHeight = visibleItems.map { it.size.height }.average().toFloat().coerceAtLeast(1f)
+        val viewportHeight = (layoutInfo.viewportEndOffset - layoutInfo.viewportStartOffset).toFloat().coerceAtLeast(1f)
+        val estimatedContentHeight = (totalRows * avgItemHeight).coerceAtLeast(viewportHeight + 1f)
+
+        val thumbHeightPx = ((viewportHeight / estimatedContentHeight) * trackHeightPx)
+            .coerceIn(minThumbPx, trackHeightPx)
+        val maxScrollOffsetPx = (estimatedContentHeight - viewportHeight).coerceAtLeast(1f)
+        val currentScrollOffsetPx = (firstItem.row * avgItemHeight - firstItem.offset.y).coerceAtLeast(0f)
+        val scrollFraction = (currentScrollOffsetPx / maxScrollOffsetPx).coerceIn(0f, 1f)
+        val maxThumbTravelPx = (trackHeightPx - thumbHeightPx).coerceAtLeast(1f)
+        val thumbTopPx = scrollFraction * maxThumbTravelPx
+
+        fun scrollToTrackY(yPx: Float) {
+            val fraction = ((yPx - thumbHeightPx / 2f) / maxThumbTravelPx).coerceIn(0f, 1f)
+            val targetItem = (fraction * (totalItems - 1)).roundToInt().coerceIn(0, totalItems - 1)
+            coroutineScope.launch {
+                gridState.scrollToItem(targetItem)
+            }
+        }
+
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .pointerInput(totalItems, trackHeightPx, thumbHeightPx) {
+                    detectTapGestures { offset ->
+                        scrollToTrackY(offset.y)
+                    }
+                }
+                .pointerInput(totalItems, trackHeightPx, thumbHeightPx) {
+                    detectVerticalDragGestures { change, _ ->
+                        change.consume()
+                        scrollToTrackY(change.position.y)
+                    }
+                },
+            contentAlignment = Alignment.TopCenter,
+        ) {
+            Box(
+                modifier = Modifier
+                    .width(6.dp)
+                    .fillMaxHeight()
+                    .background(Color(0x22000000), RoundedCornerShape(3.dp)),
+            )
+            Box(
+                modifier = Modifier
+                    .offset { IntOffset(0, thumbTopPx.roundToInt()) }
+                    .width(6.dp)
+                    .height(with(density) { thumbHeightPx.toDp() })
+                    .background(Cm2Colors.PrimaryBlue.copy(alpha = 0.78f), RoundedCornerShape(3.dp)),
             )
         }
     }

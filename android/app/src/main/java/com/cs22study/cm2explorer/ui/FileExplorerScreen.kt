@@ -1,9 +1,15 @@
 package com.cs22study.cm2explorer.ui
 
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.awaitTouchSlopOrCancellation
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -22,6 +28,8 @@ import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.InsertDriveFile
@@ -36,22 +44,23 @@ import androidx.compose.material.icons.filled.ContentCut
 import androidx.compose.material.icons.filled.ContentPaste
 import androidx.compose.material.icons.filled.CreateNewFolder
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.DeleteForever
 import androidx.compose.material.icons.filled.DriveFileRenameOutline
 import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.Gesture
 import androidx.compose.material.icons.filled.GridView
 import androidx.compose.material.icons.filled.Home
+import androidx.compose.material.icons.filled.InstallMobile
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.SelectAll
-import androidx.compose.material.icons.filled.Sort
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
-import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -62,19 +71,34 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInParent
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.cs22study.cm2explorer.core.explorer.ClipboardMode
 import com.cs22study.cm2explorer.core.explorer.ClipboardPayload
 import com.cs22study.cm2explorer.core.explorer.SortField
+import com.cs22study.cm2explorer.core.gesture.GestureMatchResult
+import com.cs22study.cm2explorer.core.gesture.GesturePoint
+import com.cs22study.cm2explorer.core.gesture.GestureRecognizer
 import com.cs22study.cm2explorer.core.security.PathSanitizer
 import com.cs22study.cm2explorer.core.storage.FileEntry
 import java.io.File
@@ -97,6 +121,7 @@ fun FileExplorerScreen(
     sortAscending: Boolean,
     isGridView: Boolean,
     showPastePromptBanner: Boolean,
+    recognizer: GestureRecognizer,
     onSelectTab: (Int) -> Unit,
     onAddTab: () -> Unit,
     onCloseTab: (Int) -> Unit,
@@ -112,12 +137,17 @@ fun FileExplorerScreen(
     onCopySelected: () -> Unit,
     onCutSelected: () -> Unit,
     onSoftDeleteSelected: () -> Unit,
+    onDirectDeleteSelected: () -> Unit,
+    onInstallApk: (FileEntry) -> Unit,
     onRenameEntry: (FileEntry, String) -> Unit,
     onCreateFolder: (String) -> Unit,
     onPasteHere: (overwrite: Boolean) -> Unit,
     onClearClipboard: () -> Unit,
     onDismissPastePrompt: () -> Unit,
     onOpenGesturePad: () -> Unit,
+    onGestureMatched: (GestureMatchResult) -> Unit,
+    onGestureUnrecognized: () -> Unit,
+    onCenterDotGestureActiveChanged: (Boolean) -> Unit,
 ) {
     val currentPath = tabs.getOrNull(activeTabIndex)?.path ?: ""
     val selectionMode = selectedPaths.isNotEmpty()
@@ -128,11 +158,29 @@ fun FileExplorerScreen(
     var renameTarget by remember { mutableStateOf<FileEntry?>(null) }
     var showPasteConfirmDialog by remember { mutableStateOf(false) }
     var showDeleteConfirmDialog by remember { mutableStateOf(false) }
+    var showDirectDeleteConfirmDialog by remember { mutableStateOf(false) }
+
+    val dotStrokePoints = remember { mutableStateListOf<GesturePoint>() }
+    var isDrawingFromDot by remember { mutableStateOf(false) }
+    var dotTopLeftInBox by remember { mutableStateOf(Offset.Zero) }
 
     val displayedEntries = remember(entries, searchQuery) {
         val q = searchQuery.trim().lowercase()
         if (q.isEmpty()) entries else entries.filter { it.name.lowercase().contains(q) }
     }
+
+    val selectedApkEntry = remember(displayedEntries, selectedPaths) {
+        if (selectedPaths.size != 1) {
+            null
+        } else {
+            displayedEntries.firstOrNull {
+                it.path in selectedPaths && !it.isDirectory && it.name.endsWith(".apk", ignoreCase = true)
+            }
+        }
+    }
+
+    val allDisplayedSelected = displayedEntries.isNotEmpty() &&
+        displayedEntries.all { it.path in selectedPaths }
 
     Box(modifier = Modifier.fillMaxSize()) {
         Column(modifier = Modifier.fillMaxSize()) {
@@ -319,7 +367,7 @@ fun FileExplorerScreen(
 
             HorizontalDivider()
 
-            // File List / Grid
+            // File List / Grid + Center Dark Dot Gesture Zone
             Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
                 if (displayedEntries.isEmpty()) {
                     Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
@@ -374,6 +422,126 @@ fun FileExplorerScreen(
                         }
                     }
                 }
+
+                // Live gesture stroke overlay when drawing from center dot
+                if (isDrawingFromDot && dotStrokePoints.size >= 2) {
+                    Canvas(modifier = Modifier.fillMaxSize()) {
+                        val path = Path().apply {
+                            moveTo(dotStrokePoints.first().x, dotStrokePoints.first().y)
+                            for (i in 1 until dotStrokePoints.size) {
+                                lineTo(dotStrokePoints[i].x, dotStrokePoints[i].y)
+                            }
+                        }
+                        drawPath(
+                            path = path,
+                            color = Color(0x88FFFFFF),
+                            style = Stroke(width = 18f, cap = StrokeCap.Round, join = StrokeJoin.Round),
+                        )
+                        drawPath(
+                            path = path,
+                            color = Cm2Colors.PrimaryBlue,
+                            style = Stroke(width = 11f, cap = StrokeCap.Round, join = StrokeJoin.Round),
+                        )
+                    }
+                    Surface(
+                        color = Color(0xCC102A43),
+                        shape = RoundedCornerShape(16.dp),
+                        modifier = Modifier
+                            .align(Alignment.TopCenter)
+                            .padding(top = 10.dp),
+                    ) {
+                        Text(
+                            text = "手勢繪製中… 畫「一」回母資料夾 ｜ 畫「O」去目標 files",
+                            color = Color.White,
+                            style = MaterialTheme.typography.labelSmall,
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                        )
+                    }
+                }
+
+                // (6) Center slightly-dark circular dot for gesture drawing
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.Center)
+                        .onGloballyPositioned { coords ->
+                            dotTopLeftInBox = coords.positionInParent()
+                        }
+                        .size(56.dp)
+                        .clip(CircleShape)
+                        .background(
+                            if (isDrawingFromDot) Color(0xCC1565C0) else Color(0x8C263238),
+                        )
+                        .border(
+                            width = 2.dp,
+                            color = if (isDrawingFromDot) Color(0xFFFFCA28) else Color(0xBB607D8B),
+                            shape = CircleShape,
+                        )
+                        .pointerInput(recognizer) {
+                            awaitEachGesture {
+                                val down = awaitFirstDown(requireUnconsumed = false)
+                                onCenterDotGestureActiveChanged(true)
+                                try {
+                                    dotStrokePoints.clear()
+                                    val slopChange = awaitTouchSlopOrCancellation(down.id) { change, _ ->
+                                        change.consume()
+                                        isDrawingFromDot = true
+                                        dotStrokePoints.add(
+                                            GesturePoint(
+                                                dotTopLeftInBox.x + down.position.x,
+                                                dotTopLeftInBox.y + down.position.y,
+                                            ),
+                                        )
+                                        dotStrokePoints.add(
+                                            GesturePoint(
+                                                dotTopLeftInBox.x + change.position.x,
+                                                dotTopLeftInBox.y + change.position.y,
+                                            ),
+                                        )
+                                    }
+                                    if (slopChange == null) {
+                                        val liftedCleanly = currentEvent.changes.firstOrNull { it.id == down.id }?.pressed == false
+                                        if (liftedCleanly) {
+                                            onOpenGesturePad()
+                                        }
+                                    } else {
+                                        while (true) {
+                                            val event = awaitPointerEvent(PointerEventPass.Main)
+                                            val activeChange = event.changes.firstOrNull { it.id == down.id }
+                                            if (activeChange == null || !activeChange.pressed) {
+                                                break
+                                            }
+                                            activeChange.consume()
+                                            dotStrokePoints.add(
+                                                GesturePoint(
+                                                    dotTopLeftInBox.x + activeChange.position.x,
+                                                    dotTopLeftInBox.y + activeChange.position.y,
+                                                ),
+                                            )
+                                        }
+                                        if (dotStrokePoints.size >= 2) {
+                                            when (val result = recognizer.recognize(dotStrokePoints.toList())) {
+                                                is GestureMatchResult.BuiltIn,
+                                                is GestureMatchResult.Custom -> onGestureMatched(result)
+                                                GestureMatchResult.Unrecognized -> onGestureUnrecognized()
+                                            }
+                                        }
+                                    }
+                                } finally {
+                                    isDrawingFromDot = false
+                                    dotStrokePoints.clear()
+                                    onCenterDotGestureActiveChanged(false)
+                                }
+                            }
+                        },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.Gesture,
+                        contentDescription = "中間手勢圓點（按住拖曳畫「一」或「O」）",
+                        tint = Color.White.copy(alpha = 0.88f),
+                        modifier = Modifier.size(22.dp),
+                    )
+                }
             }
 
             // Bottom Action Bar (ES Explorer style: Normal vs Selection vs Paste)
@@ -382,17 +550,63 @@ fun FileExplorerScreen(
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(vertical = 6.dp),
+                            .padding(horizontal = 2.dp, vertical = 6.dp),
                         horizontalArrangement = Arrangement.SpaceEvenly,
+                        verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        ToolbarAction(Icons.Filled.ContentCopy, "複製", onCopySelected)
-                        ToolbarAction(Icons.Filled.ContentCut, "剪下", onCutSelected)
-                        ToolbarAction(Icons.Filled.Delete, "軟刪除", onClick = { showDeleteConfirmDialog = true })
                         ToolbarAction(
-                            Icons.Filled.DriveFileRenameOutline,
-                            "改名",
+                            icon = Icons.Filled.SelectAll,
+                            label = if (allDisplayedSelected) "全不選" else "全選",
+                            onClick = { if (allDisplayedSelected) onClearSelection() else onSelectAll() },
+                            modifier = Modifier.weight(1f),
+                            compact = true,
+                        )
+                        ToolbarAction(
+                            icon = Icons.Filled.ContentCopy,
+                            label = "複製",
+                            onClick = onCopySelected,
+                            modifier = Modifier.weight(1f),
+                            compact = true,
+                        )
+                        ToolbarAction(
+                            icon = Icons.Filled.ContentCut,
+                            label = "剪下",
+                            onClick = onCutSelected,
+                            modifier = Modifier.weight(1f),
+                            compact = true,
+                        )
+                        ToolbarAction(
+                            icon = Icons.Filled.DriveFileRenameOutline,
+                            label = "更名",
                             onClick = { renameTarget = displayedEntries.firstOrNull { it.path in selectedPaths } },
                             enabled = selectedPaths.size == 1,
+                            modifier = Modifier.weight(1f),
+                            compact = true,
+                        )
+                        if (selectedApkEntry != null) {
+                            ToolbarAction(
+                                icon = Icons.Filled.InstallMobile,
+                                label = "安裝",
+                                onClick = { onInstallApk(selectedApkEntry) },
+                                tintColor = Cm2Colors.AccentTeal,
+                                modifier = Modifier.weight(1f),
+                                compact = true,
+                            )
+                        }
+                        ToolbarAction(
+                            icon = Icons.Filled.Delete,
+                            label = "軟刪除",
+                            onClick = { showDeleteConfirmDialog = true },
+                            modifier = Modifier.weight(1f),
+                            compact = true,
+                        )
+                        ToolbarAction(
+                            icon = Icons.Filled.DeleteForever,
+                            label = "直接刪除",
+                            onClick = { showDirectDeleteConfirmDialog = true },
+                            tintColor = Cm2Colors.DangerRed,
+                            modifier = Modifier.weight(1f),
+                            compact = true,
                         )
                     }
                 } else if (clipboard != null) {
@@ -418,6 +632,12 @@ fun FileExplorerScreen(
                             .padding(vertical = 6.dp),
                         horizontalArrangement = Arrangement.SpaceEvenly,
                     ) {
+                        ToolbarAction(
+                            Icons.Filled.SelectAll,
+                            "全選",
+                            onClick = onSelectAll,
+                            enabled = displayedEntries.isNotEmpty(),
+                        )
                         ToolbarAction(Icons.Filled.CreateNewFolder, "新增", onClick = { showNewFolderDialog = true })
                         ToolbarAction(Icons.Filled.Search, "搜尋", onClick = { searchVisible = !searchVisible })
                         ToolbarAction(Icons.Filled.Refresh, "重新整理", onRefresh)
@@ -429,18 +649,6 @@ fun FileExplorerScreen(
                     }
                 }
             }
-        }
-
-        // Floating Gesture Pad Trigger Button
-        FloatingActionButton(
-            onClick = onOpenGesturePad,
-            containerColor = Cm2Colors.PrimaryBlue,
-            contentColor = Color.White,
-            modifier = Modifier
-                .align(Alignment.BottomEnd)
-                .padding(end = 14.dp, bottom = 74.dp),
-        ) {
-            Icon(Icons.Filled.Gesture, contentDescription = "開啟手勢畫板")
         }
     }
 
@@ -553,6 +761,28 @@ fun FileExplorerScreen(
             },
         )
     }
+
+    if (showDirectDeleteConfirmDialog) {
+        AlertDialog(
+            onDismissRequest = { showDirectDeleteConfirmDialog = false },
+            title = { Text("確認永久直接刪除？", fontWeight = FontWeight.Bold, color = Cm2Colors.DangerRed) },
+            text = {
+                Text("已選 ${selectedPaths.size} 個項目將從裝置永久刪除並立即釋放磁碟空間，無法從回收筒還原！")
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        showDirectDeleteConfirmDialog = false
+                        onDirectDeleteSelected()
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = Cm2Colors.DangerRed),
+                ) { Text("永久刪除") }
+            },
+            dismissButton = {
+                TextButton(onClick = { showDirectDeleteConfirmDialog = false }) { Text("取消") }
+            },
+        )
+    }
 }
 
 @OptIn(ExperimentalFoundationApi::class)
@@ -655,24 +885,33 @@ private fun ToolbarAction(
     icon: androidx.compose.ui.graphics.vector.ImageVector,
     label: String,
     onClick: () -> Unit,
+    modifier: Modifier = Modifier,
     enabled: Boolean = true,
+    tintColor: Color = Cm2Colors.PrimaryBlue,
+    compact: Boolean = false,
 ) {
     Column(
         horizontalAlignment = Alignment.CenterHorizontally,
-        modifier = Modifier
+        modifier = modifier
             .clickable(enabled = enabled, onClick = onClick)
-            .padding(horizontal = 8.dp, vertical = 2.dp),
+            .padding(horizontal = if (compact) 2.dp else 8.dp, vertical = 2.dp),
     ) {
         Icon(
             imageVector = icon,
             contentDescription = label,
-            tint = if (enabled) Cm2Colors.PrimaryBlue else Color.LightGray,
-            modifier = Modifier.size(22.dp),
+            tint = if (enabled) tintColor else Color.LightGray,
+            modifier = Modifier.size(if (compact) 20.dp else 22.dp),
         )
         Text(
             text = label,
-            style = MaterialTheme.typography.labelSmall,
-            color = if (enabled) Color.DarkGray else Color.LightGray,
+            fontSize = if (compact) 10.sp else 11.sp,
+            color = if (enabled) {
+                if (tintColor == Cm2Colors.DangerRed) Cm2Colors.DangerRed else Color.DarkGray
+            } else {
+                Color.LightGray
+            },
+            maxLines = 1,
+            softWrap = false,
         )
     }
 }
