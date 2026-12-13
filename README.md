@@ -1,6 +1,6 @@
 # cm2explorer
 
-無廣告、純淨離線優先的 Android 檔案管理與一鍵複製貼上快速切換工具（支援 Android 5.0 ～ 15+）。
+無廣告、純淨離線優先的 Android 檔案管理與一鍵複製貼上快速切換工具（支援 Android 5.0 ～ 15+、平板／手機與 MuMu Player 等 Android 模擬器，含直向／橫向自適應排版）。
 
 ## 核心功能
 

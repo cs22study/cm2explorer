@@ -17,6 +17,7 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -28,7 +29,9 @@ import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Undo
 import androidx.compose.material.icons.filled.AccessTime
@@ -79,6 +82,7 @@ import com.cs22study.cm2explorer.core.switcher.AccountFolderStatus
 import com.cs22study.cm2explorer.core.switcher.TargetFilesSummary
 import com.cs22study.cm2explorer.core.time.TaipeiClockHelper
 import com.cs22study.cm2explorer.core.time.TaipeiTimeTier
+import com.cs22study.cm2explorer.core.ui.ScrollbarCalculator
 import com.cs22study.cm2explorer.data.AppSettings
 import com.cs22study.cm2explorer.data.StorageStats
 import com.cs22study.cm2explorer.shizuku.ShizukuStatus
@@ -129,129 +133,252 @@ fun QuickSwitchScreen(
         accounts.firstOrNull { it.folderName == activeAccountName }
     }
 
-    Column(
+    BoxWithConstraints(
         modifier = Modifier
             .fillMaxSize()
             .padding(horizontal = 12.dp, vertical = 8.dp),
     ) {
-        // (1) Taipei 24-hour Clock Banner at the very top
-        TaipeiClockBanner(
-            formattedTime = clockSnapshot.formattedTime,
-            tier = clockSnapshot.tier,
-        )
-        Spacer(modifier = Modifier.height(8.dp))
-
+        val isCompactHeight = maxHeight < 520.dp
         val needsShizukuForTarget = Build.VERSION.SDK_INT >= Build.VERSION_CODES.R &&
             shizukuStatus.isInstalled &&
             !shizukuStatus.isServiceConnected &&
             (settings.targetFilesDir.isBlank() || settings.targetFilesDir.contains("/Android/data", ignoreCase = true))
 
-        // Permission or First-Time Setup Onboarding Card
-        if (!hasStoragePermission || !settings.firstRunSetupDone || settings.targetFilesDir.isBlank() || needsShizukuForTarget) {
-            Card(
-                colors = CardDefaults.cardColors(containerColor = Cm2Colors.AmberBg),
-                border = BorderStroke(1.dp, Cm2Colors.AmberGold),
-                modifier = Modifier
+        Column(modifier = Modifier.fillMaxSize()) {
+            // (1) Taipei 24-hour Clock Banner pinned at the very top
+            TaipeiClockBanner(
+                formattedTime = clockSnapshot.formattedTime,
+                tier = clockSnapshot.tier,
+            )
+            Spacer(modifier = Modifier.height(8.dp))
+
+            val bodyModifier = if (isCompactHeight) {
+                Modifier
+                    .weight(1f)
                     .fillMaxWidth()
-                    .padding(bottom = 8.dp),
-            ) {
-                Column(modifier = Modifier.padding(12.dp)) {
-                    Text(
-                        text = if (needsShizukuForTarget && hasStoragePermission) {
-                            "Android 11+ / HyperOS 需授權 Shizuku 存取 Android/data"
-                        } else {
-                            "初次使用快速設定"
-                        },
-                        style = MaterialTheme.typography.titleSmall,
-                        fontWeight = FontWeight.Bold,
-                        color = Cm2Colors.AmberGold,
-                    )
-                    Spacer(modifier = Modifier.height(6.dp))
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    .verticalScroll(rememberScrollState())
+            } else {
+                Modifier
+                    .weight(1f)
+                    .fillMaxWidth()
+            }
+
+            Column(modifier = bodyModifier) {
+                // Permission or First-Time Setup Onboarding Card
+                if (!hasStoragePermission || !settings.firstRunSetupDone || settings.targetFilesDir.isBlank() || needsShizukuForTarget) {
+                    Card(
+                        colors = CardDefaults.cardColors(containerColor = Cm2Colors.AmberBg),
+                        border = BorderStroke(1.dp, Cm2Colors.AmberGold),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(bottom = 8.dp),
                     ) {
-                        if (!hasStoragePermission) {
-                            Button(
-                                onClick = onRequestPermission,
-                                colors = ButtonDefaults.buttonColors(containerColor = Cm2Colors.AmberGold),
-                                modifier = Modifier.weight(1f),
+                        Column(modifier = Modifier.padding(12.dp)) {
+                            Text(
+                                text = if (needsShizukuForTarget && hasStoragePermission) {
+                                    "Android 11+ / HyperOS 需授權 Shizuku 存取 Android/data"
+                                } else {
+                                    "初次使用快速設定"
+                                },
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.Bold,
+                                color = Cm2Colors.AmberGold,
+                            )
+                            Spacer(modifier = Modifier.height(6.dp))
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
                             ) {
-                                Text("1. 授予儲存權限", maxLines = 1)
-                            }
-                        }
-                        if (needsShizukuForTarget) {
-                            Button(
-                                onClick = onRequestShizuku,
-                                colors = ButtonDefaults.buttonColors(containerColor = Cm2Colors.PrimaryBlue),
-                                modifier = Modifier.weight(1f),
-                            ) {
-                                Text("授權 Shizuku", maxLines = 1)
-                            }
-                        }
-                        if (!settings.firstRunSetupDone) {
-                            OutlinedButton(
-                                onClick = onPickSourceParent,
-                                modifier = Modifier.weight(1f),
-                            ) {
-                                Text("選第1分頁母資料夾", maxLines = 1)
-                            }
-                        }
-                        if (settings.targetFilesDir.isBlank()) {
-                            OutlinedButton(
-                                onClick = onPickTargetDir,
-                                modifier = Modifier.weight(1f),
-                            ) {
-                                Text("選目標 files", maxLines = 1)
+                                if (!hasStoragePermission) {
+                                    Button(
+                                        onClick = onRequestPermission,
+                                        colors = ButtonDefaults.buttonColors(containerColor = Cm2Colors.AmberGold),
+                                        modifier = Modifier.weight(1f),
+                                    ) {
+                                        Text("1. 授予儲存權限", maxLines = 1)
+                                    }
+                                }
+                                if (needsShizukuForTarget) {
+                                    Button(
+                                        onClick = onRequestShizuku,
+                                        colors = ButtonDefaults.buttonColors(containerColor = Cm2Colors.PrimaryBlue),
+                                        modifier = Modifier.weight(1f),
+                                    ) {
+                                        Text("授權 Shizuku", maxLines = 1)
+                                    }
+                                }
+                                if (!settings.firstRunSetupDone) {
+                                    OutlinedButton(
+                                        onClick = onPickSourceParent,
+                                        modifier = Modifier.weight(1f),
+                                    ) {
+                                        Text("選第1分頁母資料夾", maxLines = 1)
+                                    }
+                                }
+                                if (settings.targetFilesDir.isBlank()) {
+                                    OutlinedButton(
+                                        onClick = onPickTargetDir,
+                                        modifier = Modifier.weight(1f),
+                                    ) {
+                                        Text("選目標 files", maxLines = 1)
+                                    }
+                                }
                             }
                         }
                     }
                 }
-            }
-        }
 
-        // Active Account & Quick Actions Card
-        Card(
-            colors = CardDefaults.cardColors(containerColor = Cm2Colors.LightBlueSurface),
-            modifier = Modifier.fillMaxWidth(),
-        ) {
-            Column(modifier = Modifier.padding(12.dp)) {
-                Row(
+                // Active Account & Quick Actions Card
+                Card(
+                    colors = CardDefaults.cardColors(containerColor = Cm2Colors.LightBlueSurface),
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = "目前套用中帳號",
-                            style = MaterialTheme.typography.labelMedium,
-                            color = Cm2Colors.PrimaryBlue,
-                        )
-                        Text(
-                            text = activeAccountName ?: "尚未切換（請點選下方帳號）",
-                            style = MaterialTheme.typography.titleMedium,
-                            fontWeight = FontWeight.Bold,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                        if (targetSummary.existsAll) {
-                            Text(
-                                text = "目標遊戲檔更新時間：${formatEpochMs(targetSummary.latestModifiedEpochMs)} (${formatBytes(targetSummary.totalBytes)})",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = Color.DarkGray,
-                            )
+                    Column(modifier = Modifier.padding(12.dp)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "目前套用中帳號",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = Cm2Colors.PrimaryBlue,
+                                )
+                                Text(
+                                    text = activeAccountName ?: "尚未切換（請點選下方帳號）",
+                                    style = MaterialTheme.typography.titleMedium,
+                                    fontWeight = FontWeight.Bold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                if (targetSummary.existsAll) {
+                                    Text(
+                                        text = "目標遊戲檔更新時間：${formatEpochMs(targetSummary.latestModifiedEpochMs)} (${formatBytes(targetSummary.totalBytes)})",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = Color.DarkGray,
+                                    )
+                                }
+                            }
+                            Surface(
+                                color = if (storageStats.usedPercent >= 90) Cm2Colors.DangerBg else Color.White,
+                                shape = MaterialTheme.shapes.small,
+                            ) {
+                                Text(
+                                    text = "內部空間 ${storageStats.usedPercent}%",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = if (storageStats.usedPercent >= 90) Cm2Colors.DangerRed else Cm2Colors.PrimaryBlue,
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                                )
+                            }
+                        }
+
+                        Spacer(modifier = Modifier.height(8.dp))
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            OutlinedButton(
+                                onClick = onRestoreLatestSnapshot,
+                                enabled = hasLatestSnapshot,
+                                contentPadding = PaddingValues(horizontal = 4.dp, vertical = 4.dp),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(48.dp),
+                            ) {
+                                Column(
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                    verticalArrangement = Arrangement.Center,
+                                ) {
+                                    Icon(Icons.AutoMirrored.Filled.Undo, contentDescription = null, modifier = Modifier.size(16.dp))
+                                    Text("還原快照", fontSize = 11.sp, maxLines = 1, softWrap = false)
+                                }
+                            }
+                            Button(
+                                onClick = { showWriteBackDialog = true },
+                                enabled = settings.targetFilesDir.isNotBlank() && accounts.isNotEmpty() && targetSummary.existsAll,
+                                colors = ButtonDefaults.buttonColors(containerColor = Cm2Colors.PrimaryBlue),
+                                contentPadding = PaddingValues(horizontal = 4.dp, vertical = 4.dp),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(48.dp),
+                            ) {
+                                Column(
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                    verticalArrangement = Arrangement.Center,
+                                ) {
+                                    Icon(Icons.Filled.Backup, contentDescription = null, modifier = Modifier.size(16.dp))
+                                    Text("目標回寫母資料", fontSize = 11.sp, maxLines = 1, softWrap = false)
+                                }
+                            }
+                            Button(
+                                onClick = onLaunchGame,
+                                colors = ButtonDefaults.buttonColors(containerColor = Cm2Colors.AccentTeal),
+                                contentPadding = PaddingValues(horizontal = 4.dp, vertical = 4.dp),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(58.dp),
+                            ) {
+                                Column(
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                    verticalArrangement = Arrangement.Center,
+                                ) {
+                                    Icon(Icons.Filled.PlayArrow, contentDescription = null, modifier = Modifier.size(20.dp))
+                                    Text("開遊戲", fontSize = 13.sp, fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false)
+                                }
+                            }
                         }
                     }
-                    Surface(
-                        color = if (storageStats.usedPercent >= 90) Cm2Colors.DangerBg else Color.White,
-                        shape = MaterialTheme.shapes.small,
-                    ) {
-                        Text(
-                            text = "內部空間 ${storageStats.usedPercent}%",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = if (storageStats.usedPercent >= 90) Cm2Colors.DangerRed else Cm2Colors.PrimaryBlue,
-                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
-                        )
+                }
+
+                Spacer(modifier = Modifier.height(8.dp))
+
+                // Path summary bar + Search
+                Surface(
+                    color = Color.White,
+                    shape = MaterialTheme.shapes.small,
+                    border = BorderStroke(1.dp, Color(0xFFE0E6ED)),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Column(modifier = Modifier.padding(10.dp)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                text = "母資料夾：${settings.sourceParentDir}",
+                                style = MaterialTheme.typography.bodySmall,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f),
+                            )
+                            TextButton(onClick = onPickSourceParent, contentPadding = PaddingValues(horizontal = 6.dp)) {
+                                Text("更換", style = MaterialTheme.typography.labelSmall)
+                            }
+                        }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            val targetLabel = if (settings.targetFilesDir.isBlank()) {
+                                "尚未設定（請點右側選擇）"
+                            } else {
+                                PathSanitizer.extractDisplayName(settings.targetFilesDir) + " (" + settings.targetFilesDir.takeLast(32) + ")"
+                            }
+                            Text(
+                                text = "目標區：$targetLabel",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = if (settings.targetFilesDir.isBlank()) Cm2Colors.DangerRed else Color.DarkGray,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f),
+                            )
+                            TextButton(onClick = onPickTargetDir, contentPadding = PaddingValues(horizontal = 6.dp)) {
+                                Text("指定", style = MaterialTheme.typography.labelSmall)
+                            }
+                        }
                     }
                 }
 
@@ -259,188 +386,87 @@ fun QuickSwitchScreen(
 
                 Row(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
                     verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    OutlinedButton(
-                        onClick = onRestoreLatestSnapshot,
-                        enabled = hasLatestSnapshot,
-                        contentPadding = PaddingValues(horizontal = 4.dp, vertical = 4.dp),
-                        modifier = Modifier
-                            .weight(1f)
-                            .height(48.dp),
-                    ) {
-                        Column(
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                            verticalArrangement = Arrangement.Center,
-                        ) {
-                            Icon(Icons.AutoMirrored.Filled.Undo, contentDescription = null, modifier = Modifier.size(16.dp))
-                            Text("還原快照", fontSize = 11.sp, maxLines = 1, softWrap = false)
-                        }
-                    }
-                    Button(
-                        onClick = { showWriteBackDialog = true },
-                        enabled = settings.targetFilesDir.isNotBlank() && accounts.isNotEmpty() && targetSummary.existsAll,
-                        colors = ButtonDefaults.buttonColors(containerColor = Cm2Colors.PrimaryBlue),
-                        contentPadding = PaddingValues(horizontal = 4.dp, vertical = 4.dp),
-                        modifier = Modifier
-                            .weight(1f)
-                            .height(48.dp),
-                    ) {
-                        Column(
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                            verticalArrangement = Arrangement.Center,
-                        ) {
-                            Icon(Icons.Filled.Backup, contentDescription = null, modifier = Modifier.size(16.dp))
-                            Text("目標回寫母資料", fontSize = 11.sp, maxLines = 1, softWrap = false)
-                        }
-                    }
-                    Button(
-                        onClick = onLaunchGame,
-                        colors = ButtonDefaults.buttonColors(containerColor = Cm2Colors.AccentTeal),
-                        contentPadding = PaddingValues(horizontal = 4.dp, vertical = 4.dp),
-                        modifier = Modifier
-                            .weight(1f)
-                            .height(58.dp),
-                    ) {
-                        Column(
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                            verticalArrangement = Arrangement.Center,
-                        ) {
-                            Icon(Icons.Filled.PlayArrow, contentDescription = null, modifier = Modifier.size(20.dp))
-                            Text("開遊戲", fontSize = 13.sp, fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false)
-                        }
-                    }
-                }
-            }
-        }
-
-        Spacer(modifier = Modifier.height(8.dp))
-
-        // Path summary bar + Search
-        Surface(
-            color = Color.White,
-            shape = MaterialTheme.shapes.small,
-            border = BorderStroke(1.dp, Color(0xFFE0E6ED)),
-            modifier = Modifier.fillMaxWidth(),
-        ) {
-            Column(modifier = Modifier.padding(10.dp)) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Text(
-                        text = "母資料夾：${settings.sourceParentDir}",
-                        style = MaterialTheme.typography.bodySmall,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f),
-                    )
-                    TextButton(onClick = onPickSourceParent, contentPadding = PaddingValues(horizontal = 6.dp)) {
-                        Text("更換", style = MaterialTheme.typography.labelSmall)
-                    }
-                }
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    val targetLabel = if (settings.targetFilesDir.isBlank()) {
-                        "尚未設定（請點右側選擇）"
-                    } else {
-                        PathSanitizer.extractDisplayName(settings.targetFilesDir) + " (" + settings.targetFilesDir.takeLast(32) + ")"
-                    }
-                    Text(
-                        text = "目標區：$targetLabel",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = if (settings.targetFilesDir.isBlank()) Cm2Colors.DangerRed else Color.DarkGray,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f),
-                    )
-                    TextButton(onClick = onPickTargetDir, contentPadding = PaddingValues(horizontal = 6.dp)) {
-                        Text("指定", style = MaterialTheme.typography.labelSmall)
-                    }
-                }
-            }
-        }
-
-        Spacer(modifier = Modifier.height(8.dp))
-
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            OutlinedTextField(
-                value = searchQuery,
-                onValueChange = { searchQuery = it },
-                placeholder = { Text("搜尋帳號名稱（共 ${accounts.size} 組）", style = MaterialTheme.typography.bodySmall) },
-                leadingIcon = { Icon(Icons.Filled.Search, contentDescription = null, modifier = Modifier.size(18.dp)) },
-                singleLine = true,
-                modifier = Modifier.weight(1f),
-            )
-            IconButton(onClick = onRefresh) {
-                Icon(Icons.Filled.Refresh, contentDescription = "重新掃描", tint = Cm2Colors.PrimaryBlue)
-            }
-        }
-
-        Spacer(modifier = Modifier.height(8.dp))
-
-        if (filteredAccounts.isEmpty()) {
-            Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                    Icon(
-                        Icons.Filled.FolderOpen,
-                        contentDescription = null,
-                        tint = Color.Gray,
-                        modifier = Modifier.size(48.dp),
-                    )
-                    Spacer(modifier = Modifier.height(8.dp))
-                    Text(
-                        text = "找不到帳號子資料夾，請確認母資料夾路徑或儲存權限。",
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = Color.Gray,
-                    )
-                }
-            }
-        } else {
-            val isScrollable by remember {
-                derivedStateOf { gridState.canScrollForward || gridState.canScrollBackward }
-            }
-            Box(
-                modifier = Modifier
-                    .weight(1f)
-                    .fillMaxWidth(),
-            ) {
-                LazyVerticalGrid(
-                    state = gridState,
-                    columns = GridCells.Adaptive(minSize = 155.dp),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
-                    contentPadding = PaddingValues(end = if (isScrollable) 16.dp else 0.dp, bottom = 6.dp),
-                    modifier = Modifier.fillMaxSize(),
                 ) {
-                    items(filteredAccounts, key = { it.folderPath }) { account ->
-                        AccountGridCard(
-                            account = account,
-                            onClick = {
-                                if (settings.confirmBeforeQuickSwitch) {
-                                    pendingConfirmAccount = account
-                                } else {
-                                    onSwitchAccount(account)
-                                }
-                            },
-                        )
+                    OutlinedTextField(
+                        value = searchQuery,
+                        onValueChange = { searchQuery = it },
+                        placeholder = { Text("搜尋帳號名稱（共 ${accounts.size} 組）", style = MaterialTheme.typography.bodySmall) },
+                        leadingIcon = { Icon(Icons.Filled.Search, contentDescription = null, modifier = Modifier.size(18.dp)) },
+                        singleLine = true,
+                        modifier = Modifier.weight(1f),
+                    )
+                    IconButton(onClick = onRefresh) {
+                        Icon(Icons.Filled.Refresh, contentDescription = "重新掃描", tint = Cm2Colors.PrimaryBlue)
                     }
                 }
-                if (isScrollable) {
-                    VerticalLazyGridScrollbar(
-                        gridState = gridState,
-                        modifier = Modifier
-                            .align(Alignment.CenterEnd)
-                            .fillMaxHeight()
-                            .padding(vertical = 2.dp),
-                    )
+
+                Spacer(modifier = Modifier.height(8.dp))
+
+                val listAreaModifier = if (isCompactHeight) {
+                    Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = if (filteredAccounts.isEmpty()) 120.dp else 220.dp, max = 360.dp)
+                } else {
+                    Modifier
+                        .weight(1f)
+                        .fillMaxWidth()
+                }
+
+                if (filteredAccounts.isEmpty()) {
+                    Box(modifier = listAreaModifier, contentAlignment = Alignment.Center) {
+                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                            Icon(
+                                Icons.Filled.FolderOpen,
+                                contentDescription = null,
+                                tint = Color.Gray,
+                                modifier = Modifier.size(48.dp),
+                            )
+                            Spacer(modifier = Modifier.height(8.dp))
+                            Text(
+                                text = "找不到帳號子資料夾，請確認母資料夾路徑或儲存權限。",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = Color.Gray,
+                            )
+                        }
+                    }
+                } else {
+                    val isScrollable by remember {
+                        derivedStateOf { gridState.canScrollForward || gridState.canScrollBackward }
+                    }
+                    Box(modifier = listAreaModifier) {
+                        LazyVerticalGrid(
+                            state = gridState,
+                            columns = GridCells.Adaptive(minSize = 155.dp),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                            contentPadding = PaddingValues(end = if (isScrollable) 16.dp else 0.dp, bottom = 6.dp),
+                            modifier = Modifier.fillMaxSize(),
+                        ) {
+                            items(filteredAccounts, key = { it.folderPath }) { account ->
+                                AccountGridCard(
+                                    account = account,
+                                    onClick = {
+                                        if (settings.confirmBeforeQuickSwitch) {
+                                            pendingConfirmAccount = account
+                                        } else {
+                                            onSwitchAccount(account)
+                                        }
+                                    },
+                                )
+                            }
+                        }
+                        if (isScrollable) {
+                            VerticalLazyGridScrollbar(
+                                gridState = gridState,
+                                modifier = Modifier
+                                    .align(Alignment.CenterEnd)
+                                    .fillMaxHeight()
+                                    .padding(vertical = 2.dp),
+                            )
+                        }
+                    }
                 }
             }
         }
@@ -787,7 +813,8 @@ private fun VerticalLazyGridScrollbar(
     BoxWithConstraints(
         modifier = modifier.width(14.dp),
     ) {
-        val trackHeightPx = constraints.maxHeight.toFloat().coerceAtLeast(1f)
+        if (constraints.maxHeight <= 0) return@BoxWithConstraints
+        val trackHeightPx = constraints.maxHeight.toFloat()
         val layoutInfo = gridState.layoutInfo
         val totalItems = layoutInfo.totalItemsCount
         val visibleItems = layoutInfo.visibleItemsInfo
@@ -798,16 +825,22 @@ private fun VerticalLazyGridScrollbar(
         val columnsCount = visibleItems.count { it.row == firstItem.row }.coerceAtLeast(1)
         val totalRows = ((totalItems + columnsCount - 1) / columnsCount).coerceAtLeast(1)
         val avgItemHeight = visibleItems.map { it.size.height }.average().toFloat().coerceAtLeast(1f)
-        val viewportHeight = (layoutInfo.viewportEndOffset - layoutInfo.viewportStartOffset).toFloat().coerceAtLeast(1f)
-        val estimatedContentHeight = (totalRows * avgItemHeight).coerceAtLeast(viewportHeight + 1f)
-
-        val thumbHeightPx = ((viewportHeight / estimatedContentHeight) * trackHeightPx)
-            .coerceIn(minThumbPx, trackHeightPx)
-        val maxScrollOffsetPx = (estimatedContentHeight - viewportHeight).coerceAtLeast(1f)
+        val viewportHeight = (layoutInfo.viewportEndOffset - layoutInfo.viewportStartOffset).toFloat()
+        val estimatedContentHeight = totalRows * avgItemHeight
         val currentScrollOffsetPx = (firstItem.row * avgItemHeight - firstItem.offset.y).coerceAtLeast(0f)
-        val scrollFraction = (currentScrollOffsetPx / maxScrollOffsetPx).coerceIn(0f, 1f)
-        val maxThumbTravelPx = (trackHeightPx - thumbHeightPx).coerceAtLeast(1f)
-        val thumbTopPx = scrollFraction * maxThumbTravelPx
+
+        val metrics = ScrollbarCalculator.compute(
+            trackHeightPx = trackHeightPx,
+            minThumbPx = minThumbPx,
+            viewportHeightPx = viewportHeight,
+            estimatedContentHeightPx = estimatedContentHeight,
+            currentScrollOffsetPx = currentScrollOffsetPx,
+        )
+        if (!metrics.visible) return@BoxWithConstraints
+
+        val thumbHeightPx = metrics.thumbHeightPx
+        val maxThumbTravelPx = metrics.maxThumbTravelPx
+        val thumbTopPx = metrics.thumbTopPx
 
         fun scrollToTrackY(yPx: Float) {
             val fraction = ((yPx - thumbHeightPx / 2f) / maxThumbTravelPx).coerceIn(0f, 1f)

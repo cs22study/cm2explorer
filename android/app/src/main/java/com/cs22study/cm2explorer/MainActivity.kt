@@ -582,6 +582,40 @@ private fun Cm2ExplorerApp() {
         }
     }
 
+    lastCrashReport?.let { crashText ->
+        Surface(modifier = Modifier.fillMaxSize(), color = Cm2Colors.PageBg) {
+            AlertDialog(
+                onDismissRequest = { lastCrashReport = null },
+                title = { Text("偵測到上次異常閃退紀錄", fontWeight = FontWeight.Bold) },
+                text = {
+                    Column(
+                        modifier = Modifier
+                            .height(260.dp)
+                            .verticalScroll(rememberScrollState()),
+                    ) {
+                        Text(
+                            text = crashText,
+                            fontFamily = FontFamily.Monospace,
+                            style = MaterialTheme.typography.bodySmall,
+                        )
+                    }
+                },
+                confirmButton = {
+                    Button(
+                        onClick = {
+                            clipboardManager.setText(AnnotatedString(crashText))
+                            lastCrashReport = null
+                        },
+                    ) { Text("複製錯誤報告") }
+                },
+                dismissButton = {
+                    TextButton(onClick = { lastCrashReport = null }) { Text("關閉") }
+                },
+            )
+        }
+        return
+    }
+
     Scaffold(
         snackbarHost = { SnackbarHost(hostState = snackbarHostState) },
         topBar = {
@@ -1156,38 +1190,6 @@ private fun Cm2ExplorerApp() {
                 }
             },
             onDismiss = { showAboutDialog = false },
-        )
-    }
-
-    lastCrashReport?.let { crashText ->
-        AlertDialog(
-            onDismissRequest = { lastCrashReport = null },
-            title = { Text("偵測到上次異常閃退紀錄", fontWeight = FontWeight.Bold) },
-            text = {
-                Column(
-                    modifier = Modifier
-                        .height(260.dp)
-                        .verticalScroll(rememberScrollState()),
-                ) {
-                    Text(
-                        text = crashText,
-                        fontFamily = FontFamily.Monospace,
-                        style = MaterialTheme.typography.bodySmall,
-                    )
-                }
-            },
-            confirmButton = {
-                Button(
-                    onClick = {
-                        clipboardManager.setText(AnnotatedString(crashText))
-                        showToast("已複製錯誤報告至剪貼簿")
-                        lastCrashReport = null
-                    },
-                ) { Text("複製錯誤報告") }
-            },
-            dismissButton = {
-                TextButton(onClick = { lastCrashReport = null }) { Text("關閉") }
-            },
         )
     }
 }
