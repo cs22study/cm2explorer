@@ -6,6 +6,7 @@ import android.content.Intent
 import android.content.IntentFilter
 import android.os.BatteryManager
 import android.os.Build
+import android.view.inputmethod.InputMethodManager
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
@@ -38,6 +39,8 @@ import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Undo
@@ -48,6 +51,7 @@ import androidx.compose.material.icons.filled.BatteryChargingFull
 import androidx.compose.material.icons.filled.BatteryFull
 import androidx.compose.material.icons.filled.Bolt
 import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.PlayArrow
@@ -84,10 +88,14 @@ import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
@@ -129,8 +137,20 @@ fun QuickSwitchScreen(
     onLaunchGame: () -> Unit,
 ) {
     val context = LocalContext.current
+    val view = LocalView.current
     val haptic = LocalHapticFeedback.current
+    val focusManager = LocalFocusManager.current
+    val keyboardController = LocalSoftwareKeyboardController.current
+    fun dismissSearchFocus() {
+        focusManager.clearFocus(force = true)
+        keyboardController?.hide()
+        runCatching {
+            val imm = context.getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager
+            imm?.hideSoftInputFromWindow(view.windowToken, 0)
+        }
+    }
     var searchQuery by remember { mutableStateOf("") }
+    var showSearchDialog by remember { mutableStateOf(false) }
     var pendingConfirmAccount by remember { mutableStateOf<AccountFolderStatus?>(null) }
     var showWriteBackDialog by remember { mutableStateOf(false) }
     var clockSnapshot by remember { mutableStateOf(TaipeiClockHelper.snapshot()) }
@@ -166,10 +186,17 @@ fun QuickSwitchScreen(
     }
 
     LaunchedEffect(Unit) {
+        dismissSearchFocus()
         while (true) {
             clockSnapshot = TaipeiClockHelper.snapshot()
             val millisUntilNextSecond = (1000L - (System.currentTimeMillis() % 1000L)).coerceIn(100L, 1000L)
             delay(millisUntilNextSecond)
+        }
+    }
+
+    LaunchedEffect(gridState.isScrollInProgress) {
+        if (gridState.isScrollInProgress) {
+            dismissSearchFocus()
         }
     }
 
@@ -185,6 +212,9 @@ fun QuickSwitchScreen(
     BoxWithConstraints(
         modifier = Modifier
             .fillMaxSize()
+            .pointerInput(Unit) {
+                detectTapGestures(onTap = { dismissSearchFocus() })
+            }
             .padding(horizontal = 12.dp, vertical = 8.dp),
     ) {
         val isCompactHeight = maxHeight < 520.dp
@@ -440,15 +470,69 @@ fun QuickSwitchScreen(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    OutlinedTextField(
-                        value = searchQuery,
-                        onValueChange = { searchQuery = it },
-                        placeholder = { Text("搜尋帳號名稱（共 ${accounts.size} 組）", style = MaterialTheme.typography.bodySmall) },
-                        leadingIcon = { Icon(Icons.Filled.Search, contentDescription = null, modifier = Modifier.size(18.dp)) },
-                        singleLine = true,
-                        modifier = Modifier.weight(1f),
-                    )
-                    IconButton(onClick = onRefresh) {
+                    // Non-focusable clickable search bar: prevents sticky cursor / trapped soft keyboard on ColorOS & Android 7-9
+                    Surface(
+                        color = Color.White,
+                        shape = RoundedCornerShape(8.dp),
+                        border = BorderStroke(
+                            width = if (searchQuery.isNotBlank()) 1.5.dp else 1.dp,
+                            color = if (searchQuery.isNotBlank()) Cm2Colors.PrimaryBlue else Color(0xFFB0BEC5),
+                        ),
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(48.dp)
+                            .clickable { showSearchDialog = true },
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .padding(horizontal = 12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.Search,
+                                contentDescription = null,
+                                tint = if (searchQuery.isNotBlank()) Cm2Colors.PrimaryBlue else Color.Gray,
+                                modifier = Modifier.size(20.dp),
+                            )
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text(
+                                text = if (searchQuery.isBlank()) {
+                                    "搜尋帳號名稱（共 ${accounts.size} 組）"
+                                } else {
+                                    "篩選：$searchQuery（${filteredAccounts.size}/${accounts.size}）"
+                                },
+                                style = MaterialTheme.typography.bodyMedium,
+                                fontWeight = if (searchQuery.isNotBlank()) FontWeight.SemiBold else FontWeight.Normal,
+                                color = if (searchQuery.isNotBlank()) Cm2Colors.PrimaryBlue else Color.Gray,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f),
+                            )
+                            if (searchQuery.isNotEmpty()) {
+                                IconButton(
+                                    onClick = {
+                                        searchQuery = ""
+                                        dismissSearchFocus()
+                                    },
+                                    modifier = Modifier.size(32.dp),
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Filled.Close,
+                                        contentDescription = "清除搜尋",
+                                        tint = Color.Gray,
+                                        modifier = Modifier.size(18.dp),
+                                    )
+                                }
+                            }
+                        }
+                    }
+                    IconButton(
+                        onClick = {
+                            dismissSearchFocus()
+                            onRefresh()
+                        },
+                    ) {
                         Icon(Icons.Filled.Refresh, contentDescription = "重新掃描", tint = Cm2Colors.PrimaryBlue)
                     }
                 }
@@ -501,6 +585,7 @@ fun QuickSwitchScreen(
                                     isHighlighted = account.folderName in highlightedAccounts,
                                     longPressCount = longPressCounts[account.folderName] ?: 0,
                                     onClick = {
+                                        dismissSearchFocus()
                                         if (settings.confirmBeforeQuickSwitch) {
                                             pendingConfirmAccount = account
                                         } else {
@@ -508,6 +593,7 @@ fun QuickSwitchScreen(
                                         }
                                     },
                                     onLongClick = {
+                                        dismissSearchFocus()
                                         haptic.performHapticFeedback(HapticFeedbackType.LongPress)
                                         onToggleAccountHighlight(account)
                                     },
@@ -527,6 +613,84 @@ fun QuickSwitchScreen(
                 }
             }
         }
+    }
+
+    if (showSearchDialog) {
+        var draftQuery by remember(searchQuery) { mutableStateOf(searchQuery) }
+        AlertDialog(
+            onDismissRequest = {
+                dismissSearchFocus()
+                showSearchDialog = false
+            },
+            title = { Text("搜尋帳號名稱", fontWeight = FontWeight.Bold) },
+            text = {
+                OutlinedTextField(
+                    value = draftQuery,
+                    onValueChange = { draftQuery = it },
+                    placeholder = { Text("輸入關鍵字（共 ${accounts.size} 組）") },
+                    leadingIcon = { Icon(Icons.Filled.Search, contentDescription = null) },
+                    trailingIcon = if (draftQuery.isNotEmpty()) {
+                        {
+                            IconButton(onClick = { draftQuery = "" }) {
+                                Icon(Icons.Filled.Close, contentDescription = "清除")
+                            }
+                        }
+                    } else {
+                        null
+                    },
+                    singleLine = true,
+                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                    keyboardActions = KeyboardActions(
+                        onSearch = {
+                            searchQuery = draftQuery
+                            dismissSearchFocus()
+                            showSearchDialog = false
+                        },
+                        onDone = {
+                            searchQuery = draftQuery
+                            dismissSearchFocus()
+                            showSearchDialog = false
+                        },
+                    ),
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        searchQuery = draftQuery
+                        dismissSearchFocus()
+                        showSearchDialog = false
+                    },
+                ) {
+                    Text("確定")
+                }
+            },
+            dismissButton = {
+                Row {
+                    if (searchQuery.isNotEmpty() || draftQuery.isNotEmpty()) {
+                        TextButton(
+                            onClick = {
+                                searchQuery = ""
+                                draftQuery = ""
+                                dismissSearchFocus()
+                                showSearchDialog = false
+                            },
+                        ) {
+                            Text("清除全部")
+                        }
+                    }
+                    TextButton(
+                        onClick = {
+                            dismissSearchFocus()
+                            showSearchDialog = false
+                        },
+                    ) {
+                        Text("取消")
+                    }
+                }
+            },
+        )
     }
 
     pendingConfirmAccount?.let { account ->
