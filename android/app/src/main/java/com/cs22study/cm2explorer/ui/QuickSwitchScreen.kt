@@ -1,9 +1,16 @@
 package com.cs22study.cm2explorer.ui
 
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
+import android.os.BatteryManager
 import android.os.Build
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.layout.Arrangement
@@ -36,6 +43,9 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Undo
 import androidx.compose.material.icons.filled.AccessTime
 import androidx.compose.material.icons.filled.Backup
+import androidx.compose.material.icons.filled.BatteryAlert
+import androidx.compose.material.icons.filled.BatteryChargingFull
+import androidx.compose.material.icons.filled.BatteryFull
 import androidx.compose.material.icons.filled.Bolt
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Folder
@@ -58,9 +68,11 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -68,8 +80,11 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -99,6 +114,8 @@ fun QuickSwitchScreen(
     accounts: List<AccountFolderStatus>,
     targetSummary: TargetFilesSummary,
     activeAccountName: String?,
+    highlightedAccounts: Set<String>,
+    longPressCounts: Map<String, Int>,
     hasLatestSnapshot: Boolean,
     onRequestPermission: () -> Unit,
     onRequestShizuku: () -> Unit,
@@ -106,15 +123,47 @@ fun QuickSwitchScreen(
     onPickTargetDir: () -> Unit,
     onRefresh: () -> Unit,
     onSwitchAccount: (AccountFolderStatus) -> Unit,
+    onToggleAccountHighlight: (AccountFolderStatus) -> Unit,
     onBackupTargetToAccount: (AccountFolderStatus) -> Unit,
     onRestoreLatestSnapshot: () -> Unit,
     onLaunchGame: () -> Unit,
 ) {
+    val context = LocalContext.current
+    val haptic = LocalHapticFeedback.current
     var searchQuery by remember { mutableStateOf("") }
     var pendingConfirmAccount by remember { mutableStateOf<AccountFolderStatus?>(null) }
     var showWriteBackDialog by remember { mutableStateOf(false) }
     var clockSnapshot by remember { mutableStateOf(TaipeiClockHelper.snapshot()) }
+    var batteryPercent by remember { mutableIntStateOf(-1) }
+    var isCharging by remember { mutableStateOf(false) }
     val gridState = rememberLazyGridState()
+
+    DisposableEffect(context) {
+        fun updateFromIntent(intent: Intent?) {
+            if (intent == null) return
+            val level = intent.getIntExtra(BatteryManager.EXTRA_LEVEL, -1)
+            val scale = intent.getIntExtra(BatteryManager.EXTRA_SCALE, -1)
+            if (level >= 0 && scale > 0) {
+                batteryPercent = ((level * 100f) / scale).roundToInt().coerceIn(0, 100)
+            }
+            val status = intent.getIntExtra(BatteryManager.EXTRA_STATUS, -1)
+            isCharging = status == BatteryManager.BATTERY_STATUS_CHARGING ||
+                status == BatteryManager.BATTERY_STATUS_FULL
+        }
+
+        val receiver = object : BroadcastReceiver() {
+            override fun onReceive(ctx: Context?, intent: Intent?) {
+                updateFromIntent(intent)
+            }
+        }
+        val filter = IntentFilter(Intent.ACTION_BATTERY_CHANGED)
+        val initial = runCatching { context.registerReceiver(receiver, filter) }.getOrNull()
+        updateFromIntent(initial)
+
+        onDispose {
+            runCatching { context.unregisterReceiver(receiver) }
+        }
+    }
 
     LaunchedEffect(Unit) {
         while (true) {
@@ -145,10 +194,12 @@ fun QuickSwitchScreen(
             (settings.targetFilesDir.isBlank() || settings.targetFilesDir.contains("/Android/data", ignoreCase = true))
 
         Column(modifier = Modifier.fillMaxSize()) {
-            // (1) Taipei 24-hour Clock Banner pinned at the very top
+            // (1) Taipei 24-hour Clock Banner (centered) + Battery % (right) pinned at the very top
             TaipeiClockBanner(
                 formattedTime = clockSnapshot.formattedTime,
                 tier = clockSnapshot.tier,
+                batteryPercent = batteryPercent,
+                isCharging = isCharging,
             )
             Spacer(modifier = Modifier.height(8.dp))
 
@@ -447,12 +498,18 @@ fun QuickSwitchScreen(
                             items(filteredAccounts, key = { it.folderPath }) { account ->
                                 AccountGridCard(
                                     account = account,
+                                    isHighlighted = account.folderName in highlightedAccounts,
+                                    longPressCount = longPressCounts[account.folderName] ?: 0,
                                     onClick = {
                                         if (settings.confirmBeforeQuickSwitch) {
                                             pendingConfirmAccount = account
                                         } else {
                                             onSwitchAccount(account)
                                         }
+                                    },
+                                    onLongClick = {
+                                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                        onToggleAccountHighlight(account)
                                     },
                                 )
                             }
@@ -643,28 +700,54 @@ private fun WriteBackAccountDialog(
     )
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun AccountGridCard(
     account: AccountFolderStatus,
+    isHighlighted: Boolean,
+    longPressCount: Int,
     onClick: () -> Unit,
+    onLongClick: () -> Unit,
 ) {
+    val highlightRed = Color(0xFFD32F2F)
+    val highlightBorder = Color(0xFFC62828)
+    val highlightBg = Color(0xFFFFEBEE)
+    val highlightText = Color(0xFFB71C1C)
+
     val borderColor = when {
+        isHighlighted -> highlightBorder
         account.isActive -> Cm2Colors.AccentTeal
         !account.isReady -> Cm2Colors.AmberGold
         else -> Color(0xFFDCE3EB)
     }
     val containerColor = when {
+        isHighlighted -> highlightBg
         account.isActive -> Cm2Colors.SuccessBg
         !account.isReady -> Cm2Colors.AmberBg
         else -> Color.White
     }
+    val folderTint = when {
+        isHighlighted -> highlightRed
+        account.isActive -> Cm2Colors.AccentTeal
+        else -> Cm2Colors.FolderBlue
+    }
 
     Card(
         colors = CardDefaults.cardColors(containerColor = containerColor),
-        border = BorderStroke(if (account.isActive) 2.dp else 1.dp, borderColor),
+        border = BorderStroke(
+            width = when {
+                isHighlighted -> 2.5.dp
+                account.isActive -> 2.dp
+                else -> 1.dp
+            },
+            color = borderColor,
+        ),
         modifier = Modifier
             .fillMaxWidth()
-            .clickable(onClick = onClick),
+            .combinedClickable(
+                onClick = onClick,
+                onLongClick = onLongClick,
+            ),
     ) {
         Column(modifier = Modifier.padding(10.dp)) {
             Row(
@@ -675,32 +758,50 @@ private fun AccountGridCard(
                 Icon(
                     imageVector = Icons.Filled.Folder,
                     contentDescription = null,
-                    tint = if (account.isActive) Cm2Colors.AccentTeal else Cm2Colors.FolderBlue,
+                    tint = folderTint,
                     modifier = Modifier.size(28.dp),
                 )
-                if (account.isActive) {
-                    Surface(color = Cm2Colors.AccentTeal, shape = MaterialTheme.shapes.extraSmall) {
-                        Text(
-                            text = "使用中",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = Color.White,
-                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
-                        )
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    if (isHighlighted) {
+                        Surface(color = highlightBorder, shape = MaterialTheme.shapes.extraSmall) {
+                            Text(
+                                text = "提醒",
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.Bold,
+                                color = Color.White,
+                                modifier = Modifier.padding(horizontal = 5.dp, vertical = 2.dp),
+                            )
+                        }
                     }
-                } else if (account.isReady) {
-                    Icon(
-                        imageVector = Icons.Filled.CheckCircle,
-                        contentDescription = "就緒",
-                        tint = Cm2Colors.SuccessGreen,
-                        modifier = Modifier.size(18.dp),
-                    )
-                } else {
-                    Icon(
-                        imageVector = Icons.Filled.Warning,
-                        contentDescription = "缺檔",
-                        tint = Cm2Colors.AmberGold,
-                        modifier = Modifier.size(18.dp),
-                    )
+                    if (account.isActive) {
+                        Surface(color = Cm2Colors.AccentTeal, shape = MaterialTheme.shapes.extraSmall) {
+                            Text(
+                                text = "使用中",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = Color.White,
+                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                            )
+                        }
+                    } else if (!isHighlighted) {
+                        if (account.isReady) {
+                            Icon(
+                                imageVector = Icons.Filled.CheckCircle,
+                                contentDescription = "就緒",
+                                tint = Cm2Colors.SuccessGreen,
+                                modifier = Modifier.size(18.dp),
+                            )
+                        } else {
+                            Icon(
+                                imageVector = Icons.Filled.Warning,
+                                contentDescription = "缺檔",
+                                tint = Cm2Colors.AmberGold,
+                                modifier = Modifier.size(18.dp),
+                            )
+                        }
+                    }
                 }
             }
 
@@ -709,19 +810,26 @@ private fun AccountGridCard(
             Text(
                 text = account.folderName,
                 style = MaterialTheme.typography.bodyMedium,
-                fontWeight = FontWeight.SemiBold,
+                fontWeight = if (isHighlighted) FontWeight.ExtraBold else FontWeight.SemiBold,
+                color = if (isHighlighted) highlightText else Color.Unspecified,
                 maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
             )
 
             Spacer(modifier = Modifier.height(4.dp))
 
+            val baseSubtitle = if (account.isReady) {
+                "就緒 · ${formatBytes(account.totalBytes)}"
+            } else {
+                "缺：${account.missingOrEmptyFiles.joinToString(", ")}"
+            }
+            val fullSubtitle = if (longPressCount > 0) {
+                "$baseSubtitle · 長按${longPressCount}次"
+            } else {
+                baseSubtitle
+            }
             Text(
-                text = if (account.isReady) {
-                    "就緒 · ${formatBytes(account.totalBytes)}"
-                } else {
-                    "缺：${account.missingOrEmptyFiles.joinToString(", ")}"
-                },
+                text = fullSubtitle,
                 style = MaterialTheme.typography.labelSmall,
                 color = if (account.isReady) Color.Gray else Cm2Colors.DangerRed,
                 maxLines = 1,
@@ -735,6 +843,8 @@ private fun AccountGridCard(
 private fun TaipeiClockBanner(
     formattedTime: String,
     tier: TaipeiTimeTier,
+    batteryPercent: Int,
+    isCharging: Boolean,
 ) {
     val timeColor = when (tier) {
         TaipeiTimeTier.NORMAL_YELLOW -> Color(0xFFFFEB3B)
@@ -743,9 +853,21 @@ private fun TaipeiClockBanner(
     }
     val statusHint = when (tier) {
         TaipeiTimeTier.NORMAL_YELLOW -> "24H"
-        TaipeiTimeTier.WARNING_ORANGE -> "22時警示"
-        TaipeiTimeTier.URGENT_RED -> "23時即將換日"
+        TaipeiTimeTier.WARNING_ORANGE -> "22時"
+        TaipeiTimeTier.URGENT_RED -> "23時"
     }
+    val batteryColor = when {
+        isCharging -> Color(0xFF69F0AE)
+        batteryPercent in 0..19 -> Color(0xFFFF5252)
+        batteryPercent in 20..49 -> Color(0xFFFFD54F)
+        else -> Color(0xFFFFFFFF)
+    }
+    val batteryIcon = when {
+        isCharging -> Icons.Filled.BatteryChargingFull
+        batteryPercent in 0..19 -> Icons.Filled.BatteryAlert
+        else -> Icons.Filled.BatteryFull
+    }
+    val batteryText = if (batteryPercent >= 0) "${batteryPercent}%" else "--%"
 
     Surface(
         color = Color(0xFF102A43),
@@ -753,28 +875,23 @@ private fun TaipeiClockBanner(
         border = BorderStroke(1.dp, timeColor.copy(alpha = 0.55f)),
         modifier = Modifier.fillMaxWidth(),
     ) {
-        Row(
+        Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 12.dp, vertical = 7.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween,
+                .padding(horizontal = 10.dp, vertical = 8.dp),
         ) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
+            // Left: compact Taipei clock label + status pill
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier.align(Alignment.CenterStart),
+            ) {
                 Icon(
                     imageVector = Icons.Filled.AccessTime,
                     contentDescription = null,
                     tint = timeColor,
-                    modifier = Modifier.size(18.dp),
+                    modifier = Modifier.size(16.dp),
                 )
-                Spacer(modifier = Modifier.width(6.dp))
-                Text(
-                    text = "台北時間",
-                    style = MaterialTheme.typography.titleSmall,
-                    color = Color.White,
-                    fontWeight = FontWeight.SemiBold,
-                )
-                Spacer(modifier = Modifier.width(6.dp))
+                Spacer(modifier = Modifier.width(4.dp))
                 Surface(
                     color = timeColor.copy(alpha = 0.16f),
                     shape = RoundedCornerShape(4.dp),
@@ -784,19 +901,49 @@ private fun TaipeiClockBanner(
                         style = MaterialTheme.typography.labelSmall,
                         color = timeColor,
                         fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                        softWrap = false,
                         modifier = Modifier.padding(horizontal = 5.dp, vertical = 2.dp),
                     )
                 }
             }
+
+            // Center: slightly larger Taipei 24H time
             Text(
                 text = formattedTime,
                 color = timeColor,
-                fontSize = 23.sp,
+                fontSize = 27.sp,
                 fontWeight = FontWeight.ExtraBold,
                 fontFamily = FontFamily.Monospace,
                 style = TextStyle(fontFeatureSettings = "tnum"),
                 maxLines = 1,
+                softWrap = false,
+                modifier = Modifier.align(Alignment.Center),
             )
+
+            // Right: device battery percentage in matching larger font
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier.align(Alignment.CenterEnd),
+            ) {
+                Icon(
+                    imageVector = batteryIcon,
+                    contentDescription = "電量",
+                    tint = batteryColor,
+                    modifier = Modifier.size(20.dp),
+                )
+                Spacer(modifier = Modifier.width(2.dp))
+                Text(
+                    text = batteryText,
+                    color = batteryColor,
+                    fontSize = 23.sp,
+                    fontWeight = FontWeight.ExtraBold,
+                    fontFamily = FontFamily.Monospace,
+                    style = TextStyle(fontFeatureSettings = "tnum"),
+                    maxLines = 1,
+                    softWrap = false,
+                )
+            }
         }
     }
 }

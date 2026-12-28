@@ -19,6 +19,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Undo
 import androidx.compose.material.icons.filled.DeleteForever
 import androidx.compose.material.icons.filled.Description
+import androidx.compose.material.icons.filled.OpenInBrowser
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -46,6 +47,7 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.cs22study.cm2explorer.core.logger.LogStatus
+import com.cs22study.cm2explorer.core.logger.LongPressStatEntry
 import com.cs22study.cm2explorer.core.logger.SwitchLogEntry
 import com.cs22study.cm2explorer.core.snapshot.SnapshotRecord
 import com.cs22study.cm2explorer.core.snapshot.TrashRecord
@@ -55,13 +57,18 @@ fun LogsAndBackupScreen(
     logs: List<SwitchLogEntry>,
     snapshots: List<SnapshotRecord>,
     trashEntries: List<TrashRecord>,
+    longPressStats: List<LongPressStatEntry>,
     csvPath: String,
     markdownPath: String,
+    longPressCsvPath: String,
+    longPressHtmlPath: String,
     markdownPreviewText: String,
     onRestoreSnapshot: (SnapshotRecord) -> Unit,
     onRestoreTrash: (TrashRecord) -> Unit,
     onPurgeTrash: (TrashRecord) -> Unit,
     onShareLogText: (title: String, content: String) -> Unit,
+    onOpenLongPressHtml: () -> Unit,
+    onShareLongPressReport: () -> Unit,
     onRefresh: () -> Unit,
 ) {
     var subTab by remember { mutableIntStateOf(0) }
@@ -69,9 +76,10 @@ fun LogsAndBackupScreen(
 
     Column(modifier = Modifier.fillMaxSize()) {
         TabRow(selectedTabIndex = subTab) {
-            Tab(selected = subTab == 0, onClick = { subTab = 0 }, text = { Text("切換紀錄 (${logs.size})") })
-            Tab(selected = subTab == 1, onClick = { subTab = 1 }, text = { Text("快照還原 (${snapshots.size})") })
-            Tab(selected = subTab == 2, onClick = { subTab = 2 }, text = { Text("回收筒 (${trashEntries.size})") })
+            Tab(selected = subTab == 0, onClick = { subTab = 0 }, text = { Text("切換 (${logs.size})", maxLines = 1) })
+            Tab(selected = subTab == 1, onClick = { subTab = 1 }, text = { Text("長按統計 (${longPressStats.size})", maxLines = 1) })
+            Tab(selected = subTab == 2, onClick = { subTab = 2 }, text = { Text("快照 (${snapshots.size})", maxLines = 1) })
+            Tab(selected = subTab == 3, onClick = { subTab = 3 }, text = { Text("回收筒 (${trashEntries.size})", maxLines = 1) })
         }
 
         when (subTab) {
@@ -164,6 +172,117 @@ fun LogsAndBackupScreen(
             }
 
             1 -> {
+                val totalPresses = remember(longPressStats) { longPressStats.sumOf { it.longPressCount } }
+                val highlightedCount = remember(longPressStats) { longPressStats.count { it.isHighlighted } }
+                Column(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(12.dp),
+                ) {
+                    Surface(
+                        color = Color(0xFFFFEBEE),
+                        shape = MaterialTheme.shapes.small,
+                        border = BorderStroke(1.dp, Color(0xFFEF9A9A)),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Column(modifier = Modifier.padding(10.dp)) {
+                            Text(
+                                "長按紅色提醒統計（總計 $totalPresses 次 · 提醒中 $highlightedCount 組）",
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.Bold,
+                                color = Color(0xFFC62828),
+                            )
+                            Spacer(modifier = Modifier.height(4.dp))
+                            Text("HTML（手機/平板瀏覽器直開）：$longPressHtmlPath", style = MaterialTheme.typography.bodySmall)
+                            Text("CSV（試算表查閱）：$longPressCsvPath", style = MaterialTheme.typography.bodySmall)
+                            Spacer(modifier = Modifier.height(8.dp))
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Button(
+                                    onClick = onOpenLongPressHtml,
+                                    enabled = longPressStats.isNotEmpty(),
+                                    colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFC62828)),
+                                ) {
+                                    Icon(Icons.Filled.OpenInBrowser, contentDescription = null, modifier = Modifier.size(16.dp))
+                                    Spacer(modifier = Modifier.width(4.dp))
+                                    Text("瀏覽器開啟")
+                                }
+                                OutlinedButton(
+                                    onClick = onShareLongPressReport,
+                                    enabled = longPressStats.isNotEmpty(),
+                                ) {
+                                    Icon(Icons.Filled.Share, contentDescription = null, modifier = Modifier.size(16.dp))
+                                    Spacer(modifier = Modifier.width(4.dp))
+                                    Text("分享")
+                                }
+                                TextButton(onClick = onRefresh) {
+                                    Text("重整")
+                                }
+                            }
+                        }
+                    }
+
+                    Spacer(modifier = Modifier.height(8.dp))
+
+                    if (longPressStats.isEmpty()) {
+                        Text(
+                            "尚無長按統計紀錄。至「一鍵切換」頁長按任一帳號資料夾即可切換紅色粗體提醒並自動累計次數。",
+                            color = Color.Gray,
+                            modifier = Modifier.padding(16.dp),
+                        )
+                    } else {
+                        LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            items(longPressStats, key = { it.accountName }) { stat ->
+                                Card(
+                                    colors = CardDefaults.cardColors(
+                                        containerColor = if (stat.isHighlighted) Color(0xFFFFEBEE) else Color.White,
+                                    ),
+                                    border = BorderStroke(
+                                        width = if (stat.isHighlighted) 2.dp else 1.dp,
+                                        color = if (stat.isHighlighted) Color(0xFFC62828) else Color(0xFFE0E6ED),
+                                    ),
+                                    modifier = Modifier.fillMaxWidth(),
+                                ) {
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(12.dp),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically,
+                                    ) {
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text(
+                                                stat.accountName,
+                                                fontWeight = if (stat.isHighlighted) FontWeight.ExtraBold else FontWeight.Bold,
+                                                color = if (stat.isHighlighted) Color(0xFFB71C1C) else Color.Unspecified,
+                                            )
+                                            Text(
+                                                "最後長按：${stat.lastLongPressedAt}",
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = Color.Gray,
+                                            )
+                                        }
+                                        Column(horizontalAlignment = Alignment.End) {
+                                            Text(
+                                                "${stat.longPressCount} 次",
+                                                fontWeight = FontWeight.ExtraBold,
+                                                color = if (stat.isHighlighted) Color(0xFFC62828) else Cm2Colors.PrimaryBlue,
+                                            )
+                                            Text(
+                                                if (stat.isHighlighted) "紅色提醒中" else "原色",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                fontWeight = if (stat.isHighlighted) FontWeight.Bold else FontWeight.Normal,
+                                                color = if (stat.isHighlighted) Color(0xFFC62828) else Color.Gray,
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            2 -> {
                 LazyColumn(
                     modifier = Modifier
                         .fillMaxSize()
@@ -201,7 +320,7 @@ fun LogsAndBackupScreen(
                 }
             }
 
-            2 -> {
+            3 -> {
                 LazyColumn(
                     modifier = Modifier
                         .fillMaxSize()

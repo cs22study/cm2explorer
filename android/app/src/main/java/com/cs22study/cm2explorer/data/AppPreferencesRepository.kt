@@ -102,6 +102,23 @@ class AppPreferencesRepository(private val context: Context) {
         prefs.edit().putString(KEY_LAST_UPDATE_SUMMARY, summary).apply()
     }
 
+    fun loadHighlightedAccounts(): Set<String> {
+        val raw = prefs.getString(KEY_HIGHLIGHTED_ACCOUNTS, "[]") ?: "[]"
+        return runCatching {
+            val arr = JSONArray(raw)
+            (0 until arr.length())
+                .map { arr.optString(it) }
+                .filter { it.isNotBlank() }
+                .toSet()
+        }.getOrDefault(emptySet())
+    }
+
+    fun saveHighlightedAccounts(accountNames: Set<String>) {
+        val arr = JSONArray()
+        accountNames.sorted().forEach { arr.put(it) }
+        prefs.edit().putString(KEY_HIGHLIGHTED_ACCOUNTS, arr.toString()).apply()
+    }
+
     fun loadCustomGestures(): List<CustomGestureBinding> {
         val raw = prefs.getString(KEY_CUSTOM_GESTURES, "[]") ?: "[]"
         return runCatching {
@@ -158,6 +175,7 @@ class AppPreferencesRepository(private val context: Context) {
         private const val KEY_FIRST_RUN_DONE = "first_run_done"
         private const val KEY_AUTO_CHECK_UPDATE = "auto_check_update"
         private const val KEY_LAST_UPDATE_SUMMARY = "last_update_summary"
+        private const val KEY_HIGHLIGHTED_ACCOUNTS = "highlighted_accounts"
         private const val KEY_CUSTOM_GESTURES = "custom_gestures"
     }
 }

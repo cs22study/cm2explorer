@@ -76,6 +76,8 @@ import com.cs22study.cm2explorer.core.gesture.GestureRecognizer
 import com.cs22study.cm2explorer.core.logger.LocalHistoryLogger
 import com.cs22study.cm2explorer.core.logger.LogAction
 import com.cs22study.cm2explorer.core.logger.LogStatus
+import com.cs22study.cm2explorer.core.logger.LongPressStatEntry
+import com.cs22study.cm2explorer.core.logger.LongPressStatsManager
 import com.cs22study.cm2explorer.core.logger.SwitchLogEntry
 import com.cs22study.cm2explorer.core.security.PathSanitizer
 import com.cs22study.cm2explorer.core.snapshot.SnapshotManager
@@ -154,6 +156,7 @@ private fun Cm2ExplorerApp() {
     val logDir = remember(settings.dataRootDir) { File(settings.dataRootDir, "logs").absolutePath }
 
     val logger = remember(logDir) { LocalHistoryLogger(storage, logDir) }
+    val longPressStatsManager = remember(logDir) { LongPressStatsManager(storage, logDir) }
     val switchUseCase = remember(logger) { OneTapSwitchUseCase(storage, snapshotManager, logger) }
     val fileOps = remember(logger) { FileOperationsUseCase(storage, snapshotManager, logger) }
     val gestureRecognizer = remember(customGestures) {
@@ -166,6 +169,11 @@ private fun Cm2ExplorerApp() {
     var accounts by remember { mutableStateOf<List<AccountFolderStatus>>(emptyList()) }
     var targetSummary by remember { mutableStateOf(TargetFilesSummary(false, emptyList(), 0L, 0L)) }
     var activeAccountName by remember { mutableStateOf<String?>(null) }
+    var highlightedAccounts by remember { mutableStateOf(prefsRepo.loadHighlightedAccounts()) }
+    var longPressStats by remember { mutableStateOf<List<LongPressStatEntry>>(emptyList()) }
+    val longPressCounts = remember(longPressStats) {
+        longPressStats.associate { it.accountName to it.longPressCount }
+    }
     var logs by remember { mutableStateOf<List<SwitchLogEntry>>(emptyList()) }
     var snapshots by remember { mutableStateOf<List<SnapshotRecord>>(emptyList()) }
     var trashEntries by remember { mutableStateOf<List<TrashRecord>>(emptyList()) }
@@ -224,6 +232,7 @@ private fun Cm2ExplorerApp() {
             }.getOrDefault(TargetFilesSummary(false, curSettings.requiredFiles, 0L, 0L))
             val lastActive = runCatching { logger.findLastActiveAccount() }.getOrNull()
             val recentLogs = runCatching { logger.readRecentLogs(100) }.getOrDefault(emptyList())
+            val lpStats = runCatching { longPressStatsManager.loadStats() }.getOrDefault(emptyList())
             val snaps = runCatching { snapshotManager.listSnapshots(snapshotRoot) }.getOrDefault(emptyList())
             val trash = runCatching { snapshotManager.listTrashEntries(trashRoot) }.getOrDefault(emptyList())
             val md = runCatching {
@@ -240,6 +249,7 @@ private fun Cm2ExplorerApp() {
                 targetSummary = tSummary
                 activeAccountName = lastActive
                 logs = recentLogs
+                longPressStats = lpStats
                 snapshots = snaps
                 trashEntries = trash
                 markdownText = md
@@ -715,12 +725,39 @@ private fun Cm2ExplorerApp() {
                         accounts = accounts,
                         targetSummary = targetSummary,
                         activeAccountName = activeAccountName,
+                        highlightedAccounts = highlightedAccounts,
+                        longPressCounts = longPressCounts,
                         hasLatestSnapshot = snapshots.isNotEmpty(),
                         onRequestPermission = { requestStoragePermission() },
                         onRequestShizuku = { requestShizukuPermission() },
                         onPickSourceParent = { pickerPurpose = PickerPurpose.SOURCE_PARENT },
                         onPickTargetDir = { pickerPurpose = PickerPurpose.TARGET_FILES },
                         onRefresh = { reloadAllData() },
+                        onToggleAccountHighlight = { account ->
+                            val isNowHighlighted = account.folderName !in highlightedAccounts
+                            val nextSet = if (isNowHighlighted) {
+                                highlightedAccounts + account.folderName
+                            } else {
+                                highlightedAccounts - account.folderName
+                            }
+                            highlightedAccounts = nextSet
+                            prefsRepo.saveHighlightedAccounts(nextSet)
+                            ioExecutor.execute {
+                                val updated = runCatching {
+                                    longPressStatsManager.recordToggle(account.folderName, isNowHighlighted)
+                                }
+                                mainHandler.post {
+                                    updated.onSuccess { statsList ->
+                                        longPressStats = statsList
+                                        val count = statsList.firstOrNull { it.accountName == account.folderName }?.longPressCount ?: 1
+                                        val label = if (isNowHighlighted) "已標記紅色提醒" else "已恢復原色"
+                                        showToast("「${account.folderName}」$label（長按累計 $count 次）")
+                                    }.onFailure { ex ->
+                                        showToast("統計寫入失敗：${ex.message ?: ex.javaClass.simpleName}")
+                                    }
+                                }
+                            }
+                        },
                         onSwitchAccount = { account ->
                             pendingAutoLaunchJob?.cancel()
                             ioExecutor.execute {
@@ -1016,8 +1053,11 @@ private fun Cm2ExplorerApp() {
                     logs = logs,
                     snapshots = snapshots,
                     trashEntries = trashEntries,
+                    longPressStats = longPressStats,
                     csvPath = logger.csvFilePath,
                     markdownPath = logger.markdownFilePath,
+                    longPressCsvPath = longPressStatsManager.csvFilePath,
+                    longPressHtmlPath = longPressStatsManager.htmlFilePath,
                     markdownPreviewText = markdownText,
                     onRestoreSnapshot = { snap ->
                         ioExecutor.execute {
@@ -1058,6 +1098,54 @@ private fun Cm2ExplorerApp() {
                             context.startActivity(Intent.createChooser(sendIntent, "分享紀錄檔"))
                         }.onFailure { ex ->
                             showToast("無法開啟分享視窗：${ex.message ?: ex.javaClass.simpleName}")
+                        }
+                    },
+                    onOpenLongPressHtml = {
+                        runCatching {
+                            val htmlFile = File(longPressStatsManager.htmlFilePath)
+                            if (!htmlFile.exists()) {
+                                showToast("尚未產生長按統計 HTML 檔")
+                                return@runCatching
+                            }
+                            val uri = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+                                FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", htmlFile)
+                            } else {
+                                Uri.fromFile(htmlFile)
+                            }
+                            val viewIntent = Intent(Intent.ACTION_VIEW).apply {
+                                setDataAndType(uri, "text/html")
+                                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                            }
+                            context.startActivity(Intent.createChooser(viewIntent, "開啟長按統計報表"))
+                        }.onFailure { ex ->
+                            showToast("無法開啟報表：${ex.message ?: ex.javaClass.simpleName}")
+                        }
+                    },
+                    onShareLongPressReport = {
+                        runCatching {
+                            val htmlFile = File(longPressStatsManager.htmlFilePath)
+                            if (htmlFile.exists() && Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+                                val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", htmlFile)
+                                val sendIntent = Intent(Intent.ACTION_SEND).apply {
+                                    type = "text/html"
+                                    putExtra(Intent.EXTRA_SUBJECT, "cm2_long_press_stats.html")
+                                    putExtra(Intent.EXTRA_STREAM, uri)
+                                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                                }
+                                context.startActivity(Intent.createChooser(sendIntent, "分享長按統計報表"))
+                            } else {
+                                val summary = longPressStats.joinToString("\n") {
+                                    "${it.accountName}：${it.longPressCount} 次（${if (it.isHighlighted) "紅色提醒中" else "原色"}，最後：${it.lastLongPressedAt}）"
+                                }
+                                val sendIntent = Intent(Intent.ACTION_SEND).apply {
+                                    type = "text/plain"
+                                    putExtra(Intent.EXTRA_SUBJECT, "cm2explorer 長按統計")
+                                    putExtra(Intent.EXTRA_TEXT, summary)
+                                }
+                                context.startActivity(Intent.createChooser(sendIntent, "分享長按統計"))
+                            }
+                        }.onFailure { ex ->
+                            showToast("無法分享報表：${ex.message ?: ex.javaClass.simpleName}")
                         }
                     },
                     onRefresh = { reloadAllData() },
